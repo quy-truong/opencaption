@@ -27,7 +27,7 @@ internal sealed class OfflineTranslator : IDisposable
     {
         var tokenizerPath = Path.Combine(AppContext.BaseDirectory, "translation");
         using var model = System.IO.File.OpenRead(Path.Combine(tokenizerPath, "sentencepiece.bpe.model"));
-        _tokenizer = SentencePieceTokenizer.Create(model, addBeginOfSentence: false, addEndOfSentence: false);
+        _tokenizer = SentencePieceTokenizer.Create(model, false, false);
         using var vocabulary = System.IO.File.OpenRead(Path.Combine(tokenizerPath, "vocab.json"));
         _vocabulary = JsonSerializer.Deserialize<Dictionary<string, int>>(vocabulary)
             ?? throw new InvalidDataException("The M2M100 vocabulary is empty.");
