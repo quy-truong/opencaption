@@ -1,6 +1,7 @@
 /docs/
 
 /.build/
+/.swiftpm/
 /dist/
 
 xcuserdata/
