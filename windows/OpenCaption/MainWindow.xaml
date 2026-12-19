@@ -116,7 +116,7 @@
                 </StackPanel>
                 <StackPanel Width="105" Margin="0,0,12,0">
                     <TextBlock Text="Source language" Foreground="{StaticResource Secondary}"/>
-                    <ComboBox x:Name="Language" DisplayMemberPath="Name" SelectedValuePath="Code"/>
+                    <ComboBox x:Name="RecognitionLanguageSelector" DisplayMemberPath="Name" SelectedValuePath="Code"/>
                 </StackPanel>
                 <StackPanel Width="137" Margin="0,0,12,0">
                     <TextBlock Text="Target language" Foreground="{StaticResource Secondary}"/>

@@ -36,7 +36,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         InitializeComponent();
         DataContext = this;
         HistoryList.ItemsSource = _history;
-        Language.ItemsSource = Languages;
+        RecognitionLanguageSelector.ItemsSource = Languages;
         RestorePreferences();
         _ready = true;
         BilingualChanged(this, new RoutedEventArgs());
@@ -44,7 +44,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
     public bool ShowOriginal => Bilingual.IsChecked == true &&
-        TargetMode.SelectedIndex == 0 && (Language.SelectedValue as string) != "en";
+        TargetMode.SelectedIndex == 0 && (RecognitionLanguageSelector.SelectedValue as string) != "en";
 
     private async void Start(object sender, RoutedEventArgs args)
     {
@@ -68,7 +68,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 "Whisper Local", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
             return;
 
-        var language = (string?)Language.SelectedValue ?? "ja";
+        var language = (string?)RecognitionLanguageSelector.SelectedValue ?? "ja";
         var translate = TargetMode.SelectedIndex == 0 && language != "en";
         using var session = new CancellationTokenSource();
         _session = session;
@@ -249,9 +249,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         catch (JsonException) { }
-        Language.SelectedValue = Languages.Any(language => language.Code == preferences?.Language)
+        RecognitionLanguageSelector.SelectedValue = Languages.Any(language => language.Code == preferences?.Language)
             ? preferences!.Language : "ja";
-        Language.SelectionChanged += (_, args) => BilingualChanged(this, args);
+        RecognitionLanguageSelector.SelectionChanged += (_, args) => BilingualChanged(this, args);
         _whisperPath = preferences?.WhisperPath;
         SourceMode.SelectedIndex = preferences?.FileSource == true ? 1 : 0;
         TargetMode.SelectedIndex = preferences?.OriginalOnly == true ? 1 : 0;
@@ -264,7 +264,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             Directory.CreateDirectory(Whisper.DataDirectory);
-            var json = JsonSerializer.Serialize(new Preferences(_whisperPath, (string?)Language.SelectedValue,
+            var json = JsonSerializer.Serialize(new Preferences(_whisperPath, (string?)RecognitionLanguageSelector.SelectedValue,
                 SourceMode.SelectedIndex == 1, TargetMode.SelectedIndex == 1, Bilingual.IsChecked == true, Topmost));
             System.IO.File.WriteAllText(PreferencesPath, json);
         }
