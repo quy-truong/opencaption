@@ -3,10 +3,12 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
 
@@ -15,6 +17,7 @@ namespace OpenCaption;
 public partial class MainWindow : Window, INotifyPropertyChanged
 {
     private readonly ObservableCollection<CaptionEntry> _history = [];
+    private CaptionEntry? _currentCaption;
     private readonly Stopwatch _clock = new();
     private CancellationTokenSource? _session;
     private string? _whisperPath;
@@ -38,6 +41,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         HistoryList.ItemsSource = _history;
         RecognitionLanguageSelector.ItemsSource = Languages;
         RestorePreferences();
+        SourceInitialized += (_, _) => ApplyPin();
+        Deactivated += (_, _) =>
+        {
+            if (Pin.IsChecked == true) ApplyPin();
+        };
         _ready = true;
         BilingualChanged(this, new RoutedEventArgs());
     }
@@ -87,6 +95,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 }), token);
             }
             _history.Clear();
+            _currentCaption = null;
             ExportButton.IsEnabled = false;
             OriginalCaption.Text = "";
             Caption.Text = "Waiting for audio…";
@@ -137,15 +146,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void AppendCaption(string original, string translation)
     {
-        var scroll = FindScrollViewer(HistoryList);
-        var follow = scroll is null || scroll.ScrollableHeight - scroll.VerticalOffset <= 12;
+        if (_currentCaption is { } previous)
+        {
+            var scroll = FindScrollViewer(HistoryList);
+            var follow = scroll is null || scroll.ScrollableHeight - scroll.VerticalOffset <= 12;
+            _history.Add(previous);
+            if (follow && HistoryRow.Height.Value > 0) HistoryList.ScrollIntoView(previous);
+        }
         var timestamp = _clock.Elapsed.ToString(_clock.Elapsed.TotalHours >= 1 ? @"h\:mm\:ss" : @"mm\:ss");
-        var entry = new CaptionEntry(timestamp, original, translation);
-        _history.Add(entry);
+        _currentCaption = new CaptionEntry(timestamp, original, translation);
         OriginalCaption.Text = original;
         Caption.Text = translation;
         ExportButton.IsEnabled = true;
-        if (follow && HistoryRow.Height.Value > 0) HistoryList.ScrollIntoView(entry);
     }
 
     private void Pause(object sender, RoutedEventArgs args)
@@ -195,9 +207,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void SaveTranscript(object sender, RoutedEventArgs args)
     {
+        if (_currentCaption is not { } current) return;
         var dialog = new SaveFileDialog { Filter = "Text file|*.txt", FileName = "OpenCaption-Transcript.txt" };
         if (dialog.ShowDialog(this) != true) return;
-        var text = string.Join("\n\n", _history.Select(item =>
+        var text = string.Join("\n\n", _history.Append(current).Select(item =>
             $"[{item.Timestamp}]\n{item.Original}\n{item.Translation}"));
         try { System.IO.File.WriteAllText(dialog.FileName, text + "\n", new UTF8Encoding(false)); }
         catch (IOException error) { MessageBox.Show(this, error.Message, "Could not save transcript"); }
@@ -223,8 +236,29 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void PinChanged(object sender, RoutedEventArgs args)
     {
-        if (Pin is not null) Topmost = Pin.IsChecked == true;
+        ApplyPin();
     }
+
+    private void ApplyPin()
+    {
+        if (Pin is null) return;
+        var pinned = Pin.IsChecked == true;
+        Topmost = pinned;
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+
+        const uint noSize = 0x0001;
+        const uint noMove = 0x0002;
+        const uint noActivate = 0x0010;
+        var topmost = new IntPtr(-1);
+        var notTopmost = new IntPtr(-2);
+        SetWindowPos(handle, pinned ? topmost : notTopmost, 0, 0, 0, 0, noSize | noMove | noActivate);
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter,
+        int x, int y, int width, int height, uint flags);
 
     private void SourceChanged(object sender, SelectionChangedEventArgs args)
     {

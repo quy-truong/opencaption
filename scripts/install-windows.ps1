@@ -24,13 +24,17 @@ if ($package.Installer) {
 
 $application = Join-Path $root "dist\windows\$Runtime\OpenCaption.exe"
 $applicationDirectory = Split-Path -Parent $application
-$startMenu = [Environment]::GetFolderPath('Programs', 'Create')
-$shortcutPath = Join-Path $startMenu 'OpenCaption.lnk'
 $shell = New-Object -ComObject WScript.Shell
-$shortcut = $shell.CreateShortcut($shortcutPath)
-$shortcut.TargetPath = $application
-$shortcut.WorkingDirectory = $applicationDirectory
-$shortcut.Save()
-Write-Host "Start menu shortcut: $shortcutPath"
+foreach ($folder in @('Programs', 'DesktopDirectory')) {
+    $directory = [Environment]::GetFolderPath($folder, 'Create')
+    if (-not $directory) { throw "Could not locate the Windows shortcut folder: $folder" }
+    $shortcutPath = Join-Path $directory 'OpenCaption.lnk'
+    $shortcut = $shell.CreateShortcut($shortcutPath)
+    $shortcut.TargetPath = $application
+    $shortcut.IconLocation = "$application,0"
+    $shortcut.WorkingDirectory = $applicationDirectory
+    $shortcut.Save()
+    Write-Host "Shortcut: $shortcutPath"
+}
 
 Start-Process -FilePath $application -WorkingDirectory $applicationDirectory

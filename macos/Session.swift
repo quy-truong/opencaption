@@ -27,6 +27,8 @@ final class CaptionSession: ObservableObject {
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var translator: TranslationSession?
     @Published private(set) var history: [TranscriptEntry] = []
+    @Published private var originalCaptionID: Int?
+    @Published private var translatedCaptionID: Int?
     private var sessionStart = ContinuousClock.now
     private var nextHistoryIndex = 0
     private var latest: String?
@@ -36,6 +38,10 @@ final class CaptionSession: ObservableObject {
     private var useIntelligence = false
     private var glossaryPrefix = ""
     private var warmedModel: LanguageModelSession?
+
+    var pastCaptions: [TranscriptEntry] {
+        history.filter { $0.id != originalCaptionID && $0.id != translatedCaptionID }
+    }
 
     var intelligenceAvailable: Bool {
         SystemLanguageModel.default.isAvailable
@@ -314,6 +320,8 @@ final class CaptionSession: ObservableObject {
 
     private func resetTranscript() {
         history.removeAll()
+        originalCaptionID = nil
+        translatedCaptionID = nil
         nextHistoryIndex = 0
         sessionStart = .now
         original = ""
@@ -323,27 +331,32 @@ final class CaptionSession: ObservableObject {
     private func accept(_ transcript: String, final: Bool, id: UUID) {
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, final || text != original else { return }
+        let captionID = history.count
         if final {
             history.append(TranscriptEntry(
-                id: history.count, elapsed: sessionStart.duration(to: .now), original: text
+                id: captionID, elapsed: sessionStart.duration(to: .now), original: text
             ))
             latest = nil
         } else {
             latest = text
         }
-        if text != original { refinement?.cancel() }
+        if text != original || captionID != originalCaptionID { refinement?.cancel() }
+        originalCaptionID = captionID
         original = text
         guard worker == nil else { return }
         worker = Task {
             while generation == id, !Task.isCancelled {
                 let index: Int?
+                let captionID: Int
                 let text: String
                 if nextHistoryIndex < history.count {
                     index = nextHistoryIndex
+                    captionID = nextHistoryIndex
                     text = history[nextHistoryIndex].original
                     nextHistoryIndex += 1
                 } else if let provisional = latest {
                     index = nil
+                    captionID = history.count
                     text = provisional
                     latest = nil
                 } else {
@@ -358,7 +371,8 @@ final class CaptionSession: ObservableObject {
                     }
                     guard generation == id, !Task.isCancelled else { return }
                     if let index { history[index].translation = output }
-                    if !paused, original == text {
+                    if !paused, originalCaptionID == captionID, original == text {
+                        translatedCaptionID = captionID
                         translated = output
                         status = "Listening"
                         refine(original: text, output: output, historyIndex: index, id: id)

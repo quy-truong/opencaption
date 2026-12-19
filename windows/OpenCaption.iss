@@ -30,6 +30,7 @@ Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 
 [Icons]
 Name: "{userprograms}\OpenCaption"; Filename: "{app}\OpenCaption.exe"
+Name: "{userdesktop}\OpenCaption"; Filename: "{app}\OpenCaption.exe"
 
 [Run]
 Filename: "{app}\OpenCaption.exe"; Description: "Launch OpenCaption"; Flags: nowait postinstall skipifsilent

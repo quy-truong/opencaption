@@ -242,15 +242,16 @@ struct CaptionView: View {
     }
 
     private var historyList: some View {
-        ScrollView {
-            if session.history.isEmpty {
+        let entries = session.pastCaptions
+        return ScrollView {
+            if entries.isEmpty {
                 Text("No completed captions in this session yet.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
             } else {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(session.history) { entry in
+                    ForEach(entries) { entry in
                         HStack(alignment: .top, spacing: 14) {
                             Text(entry.timestamp).monospacedDigit().foregroundStyle(.secondary)
                                 .frame(minWidth: 48, alignment: .leading)
@@ -286,7 +287,7 @@ struct CaptionView: View {
                 followsHistoryEnd = new.nearEnd
             }
         }
-        .onChange(of: session.history.count) { previous, count in
+        .onChange(of: entries.count) { previous, count in
             if count < previous { followsHistoryEnd = true }
             if followsHistoryEnd { historyPosition.scrollTo(edge: .bottom) }
         }
