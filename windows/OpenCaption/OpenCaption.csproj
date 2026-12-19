@@ -11,6 +11,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.1" />
     <Resource Include="../../assets/opencaption-logo.png" Link="OpenCaption.png" />
   </ItemGroup>
 </Project>

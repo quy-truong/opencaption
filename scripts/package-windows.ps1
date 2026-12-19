@@ -83,6 +83,26 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $stage 'OpenCaption.exe') -PathType Leaf)) {
         throw 'The Windows executable was not produced.'
     }
+    if (-not (Test-Path -LiteralPath (Join-Path $stage 'onnxruntime.dll') -PathType Leaf)) {
+        throw 'The native ONNX translation runtime was not published.'
+    }
+
+    $translation = Join-Path $stage 'translation'
+    [void](New-Item -ItemType Directory -Path $translation)
+    $tokenizerSource = 'https://huggingface.co/facebook/m2m100_418M/resolve/55c2e61bbf05dfb8d7abccdc3fae6fc8512fd636'
+    $tokenizerFiles = @{
+        'sentencepiece.bpe.model' = 'd8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a'
+        'vocab.json' = 'b6e77e474aeea8f441363aca7614317c06381f3eacfe10fb9856d5081d1074cc'
+    }
+    foreach ($name in $tokenizerFiles.Keys) {
+        $file = Join-Path $translation $name
+        Invoke-WebRequest -UseBasicParsing -Uri "$tokenizerSource/$name" -OutFile $file
+        if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $tokenizerFiles[$name]) {
+            throw "M2M100 tokenizer checksum does not match: $name"
+        }
+    }
+    $licenseSource = 'https://huggingface.co/kein5/m2m100_418M-onnx-int8/resolve/edfdb3e670e257cee60858861031fe40e2e17934/LICENSE'
+    Invoke-WebRequest -UseBasicParsing -Uri $licenseSource -OutFile (Join-Path $translation 'LICENSE-M2M100')
 
     $whisper = Join-Path $stage 'whisper'
     [void](New-Item -ItemType Directory -Path $whisper)

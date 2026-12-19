@@ -3,6 +3,7 @@ using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace OpenCaption;
 
@@ -70,8 +71,8 @@ internal static class Whisper
         }
     }
 
-    public static async Task<string> Recognize(string executable, byte[] wave, string language,
-        bool translateToEnglish, CancellationToken cancellationToken)
+    public static async Task<(string Text, string? Language)> Recognize(string executable, byte[] wave,
+        string language, CancellationToken cancellationToken)
     {
         var info = new ProcessStartInfo(executable)
         {
@@ -84,7 +85,6 @@ internal static class Whisper
         };
         foreach (var argument in new[] { "-m", ModelPath, "-f", "-", "-l", language, "-nt", "-np", "-otxt", "-of", "-" })
             info.ArgumentList.Add(argument);
-        if (translateToEnglish) info.ArgumentList.Add("-tr");
 
         using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start Whisper.");
         using var stop = cancellationToken.Register(() =>
@@ -95,13 +95,25 @@ internal static class Whisper
         });
         var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var errors = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.StandardInput.BaseStream.WriteAsync(wave, cancellationToken);
-        process.StandardInput.Close();
+        try
+        {
+            await process.StandardInput.BaseStream.WriteAsync(wave, cancellationToken);
+            process.StandardInput.Close();
+        }
+        catch (IOException) when (!cancellationToken.IsCancellationRequested)
+        {
+            process.StandardInput.Close();
+        }
         await process.WaitForExitAsync(cancellationToken);
-        await errors;
+        var diagnostic = await errors;
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"Whisper exited with code {process.ExitCode}. Check whisper-cli and its runtime DLLs.");
-        return (await output).Trim();
+        if (language == "auto")
+        {
+            var detected = Regex.Match(diagnostic, @"auto-detected language:\s*([a-z]+)");
+            return ((await output).Trim(), detected.Success ? detected.Groups[1].Value : null);
+        }
+        return ((await output).Trim(), language);
     }
 
     private static string MiB(long bytes) => $"{bytes / 1048576d:0.0} MiB";

@@ -26,6 +26,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-window
 
 On Windows on ARM, replace `win-x64` with `win-arm64`. The script installs the .NET 10 SDK through WinGet if it is missing, then builds and opens OpenCaption and creates shortcuts on the Desktop and in the Start menu. If WinGet is unavailable, install the .NET 10 SDK manually. If Windows is missing the matching Visual C++ Redistributable, install it before using Whisper.
 
+On Windows, Whisper transcribes the audio and M2M100 translates the transcript locally. Select a **Target language** and press **Start** to download the M2M100 418M INT8 model on first use (about 466 MiB). Later sessions can translate offline. Select **Original only** to transcribe without downloading the translation model. The build includes the translation runtime and tokenizer.
+
 ## License
 
 MIT License

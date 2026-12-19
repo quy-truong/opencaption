@@ -163,10 +163,8 @@
                 </StackPanel>
                 <StackPanel Width="137" Margin="0,0,12,0">
                     <TextBlock Text="Target language" Foreground="{StaticResource Secondary}"/>
-                    <ComboBox x:Name="TargetMode" SelectedIndex="0" SelectionChanged="BilingualChanged">
-                        <ComboBoxItem Content="English"/>
-                        <ComboBoxItem Content="Original only"/>
-                    </ComboBox>
+                    <ComboBox x:Name="TargetMode" DisplayMemberPath="Name" SelectedValuePath="Code"
+                              SelectionChanged="BilingualChanged"/>
                 </StackPanel>
                 <StackPanel>
                     <TextBlock Text="Bilingual" Foreground="{StaticResource Secondary}"/>
