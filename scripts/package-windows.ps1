@@ -48,28 +48,59 @@ $project = Join-Path $root 'windows\OpenCaption\OpenCaption.csproj'
 $output = Join-Path $root 'dist\windows'
 $publish = Join-Path $output $Runtime
 $stage = Join-Path $output ('.publish-' + [guid]::NewGuid().ToString('N'))
+$downloads = Join-Path $output ('.dependencies-' + [guid]::NewGuid().ToString('N'))
+$architecture = if ($Runtime -eq 'win-arm64') { 'arm64' } else { 'x64' }
 [void](New-Item -ItemType Directory -Path $stage -Force)
 
 try {
+    [void](New-Item -ItemType Directory -Path $downloads)
+    if (-not $WhisperDirectory) {
+        $release = 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907'
+        if ($architecture -eq 'arm64') {
+            $asset = 'whisper-bin-win-cpu-arm64.zip'
+            $expectedHash = '4e522946827dcbc517d3cd7ee8d6cfe760e8143076924ac8513622694aa3ccfd'
+        } else {
+            $asset = 'whisper-bin-x64.zip'
+            $expectedHash = 'ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b'
+        }
+        $archive = Join-Path $downloads $asset
+        Invoke-WebRequest -UseBasicParsing -Uri "$release/$asset" -OutFile $archive
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expectedHash) {
+            throw "Whisper archive checksum does not match: $asset"
+        }
+        $extracted = Join-Path $downloads 'whisper'
+        Expand-Archive -LiteralPath $archive -DestinationPath $extracted
+        $WhisperDirectory = Join-Path $extracted 'Release'
+        if (-not (Test-Path -LiteralPath (Join-Path $WhisperDirectory 'whisper-cli.exe') -PathType Leaf)) {
+            throw "The Whisper archive does not contain Release\whisper-cli.exe: $asset"
+        }
+        $licenseUri = 'https://raw.githubusercontent.com/ggml-org/whisper.cpp/5eaee0cc9024eb9e9a99469199920c8b7f5cb9ec/LICENSE'
+        Invoke-WebRequest -UseBasicParsing -Uri $licenseUri -OutFile (Join-Path $WhisperDirectory 'LICENSE-whisper.cpp')
+    }
+
     & $dotnet.Source publish $project -c Release -r $Runtime --self-contained true -o $stage
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
     if (-not (Test-Path -LiteralPath (Join-Path $stage 'OpenCaption.exe') -PathType Leaf)) {
         throw 'The Windows executable was not produced.'
     }
 
-    if ($WhisperDirectory) {
-        $whisper = Join-Path $stage 'whisper'
-        [void](New-Item -ItemType Directory -Path $whisper)
-        Copy-Item -LiteralPath (Join-Path $WhisperDirectory 'whisper-cli.exe') -Destination $whisper
-        Get-ChildItem -LiteralPath $WhisperDirectory -File |
-            Where-Object { $_.Extension -eq '.dll' -or $_.Name -like 'LICENSE*' } |
-            Copy-Item -Destination $whisper
-    }
+    $whisper = Join-Path $stage 'whisper'
+    [void](New-Item -ItemType Directory -Path $whisper)
+    Copy-Item -LiteralPath (Join-Path $WhisperDirectory 'whisper-cli.exe') -Destination $whisper
+    Get-ChildItem -LiteralPath $WhisperDirectory -File |
+        Where-Object { $_.Extension -eq '.dll' -or $_.Name -like 'LICENSE*' } |
+        Copy-Item -Destination $whisper
 
     if ($Installer) {
-        $architecture = if ($Runtime -eq 'win-arm64') { 'arm64' } else { 'x64compatible' }
+        $redist = Join-Path $downloads "vc_redist.$architecture.exe"
+        Invoke-WebRequest -UseBasicParsing -Uri "https://aka.ms/vc14/vc_redist.$architecture.exe" -OutFile $redist
+        $signature = Get-AuthenticodeSignature -LiteralPath $redist
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Corporation') {
+            throw "Microsoft Visual C++ Redistributable signature verification failed: $redist"
+        }
+        $allowedArchitecture = if ($architecture -eq 'arm64') { 'arm64' } else { 'x64compatible' }
         $definition = Join-Path $root 'windows\OpenCaption.iss'
-        & $InnoCompiler "/DAppSource=$stage" "/DArchitecture=$architecture" "/O$output" "/FOpenCaption-Setup-$Runtime" $definition
+        & $InnoCompiler "/DAppSource=$stage" "/DArchitecture=$allowedArchitecture" "/DRedistArchitecture=$architecture" "/DRedistSource=$redist" "/O$output" "/FOpenCaption-Setup-$Runtime" $definition
         if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE." }
         Write-Host "Installer: $(Join-Path $output "OpenCaption-Setup-$Runtime.exe")"
     }
@@ -80,4 +111,5 @@ try {
 }
 finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    if (Test-Path -LiteralPath $downloads) { Remove-Item -LiteralPath $downloads -Recurse -Force }
 }
