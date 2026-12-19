@@ -83,8 +83,10 @@ internal static class Whisper
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8
         };
-        foreach (var argument in new[] { "-m", ModelPath, "-f", "-", "-l", language, "-nt", "-np", "-otxt", "-of", "-" })
+        foreach (var argument in new[] { "-m", ModelPath, "-f", "-", "-l", language, "-nt", "-otxt", "-of", "-" })
             info.ArgumentList.Add(argument);
+        // Whisper writes its detected language to stderr when CLI logging is enabled.
+        if (language != "auto") info.ArgumentList.Add("-np");
 
         using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start Whisper.");
         using var stop = cancellationToken.Register(() =>
