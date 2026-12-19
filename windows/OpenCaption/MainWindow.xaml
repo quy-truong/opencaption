@@ -1,0 +1,145 @@
+<Window x:Class="OpenCaption.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="OpenCaption" Icon="OpenCaption.png" Width="1050" Height="320"
+        MinWidth="820" MinHeight="280" Background="#19191B" Foreground="#FAF7F2"
+        WindowStartupLocation="CenterScreen" Closing="WindowClosing">
+    <Window.Resources>
+        <SolidColorBrush x:Key="Secondary" Color="#BDBDC3"/>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#303036"/>
+            <Setter Property="Foreground" Value="#FAF7F2"/>
+            <Setter Property="Padding" Value="12,5"/>
+            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="Margin" Value="4,0,0,0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}" CornerRadius="5">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Opacity" Value="0.82"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="#A5CBFF"/>
+                                <Setter TargetName="Surface" Property="BorderThickness" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Surface" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition x:Name="HistoryRow" Height="0"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" LastChildFill="False">
+            <TextBlock Text="Conversation history" x:Name="HistoryTitle"
+                       VerticalAlignment="Center" FontWeight="SemiBold" Visibility="Collapsed"/>
+            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                <Button x:Name="HistoryButton" Click="ToggleHistory" Content="Show history"/>
+                <Button x:Name="ExportButton" Click="SaveTranscript" Content="Save TXT" IsEnabled="False"/>
+                <CheckBox x:Name="Pin" Content="Pin" Foreground="#FAF7F2" Margin="12,0,8,0"
+                          VerticalAlignment="Center" Checked="PinChanged" Unchecked="PinChanged"/>
+                <Button x:Name="RuntimeButton" Click="ChooseRuntime" Content="Whisper setup"/>
+            </StackPanel>
+        </DockPanel>
+
+        <ListBox x:Name="HistoryList" Grid.Row="1" Margin="0,12,0,0"
+                 Background="#222225" BorderThickness="0" Foreground="#FAF7F2"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto">
+            <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                    <Setter Property="Padding" Value="10,4"/>
+                </Style>
+            </ListBox.ItemContainerStyle>
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <StackPanel Margin="4">
+                        <TextBlock Text="{Binding Timestamp}" Foreground="{StaticResource Secondary}"/>
+                        <TextBlock Text="{Binding Original}" Foreground="{StaticResource Secondary}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding DataContext.ShowOriginal, RelativeSource={RelativeSource AncestorType=Window}}" Value="False">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding Translation}" FontSize="16"/>
+                    </StackPanel>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+
+        <StackPanel Grid.Row="2" VerticalAlignment="Center" Margin="0,10">
+            <TextBlock x:Name="OriginalCaption" Foreground="{StaticResource Secondary}" FontSize="19"/>
+            <TextBlock x:Name="Caption" Text="OpenCaption is ready when you are."
+                       FontWeight="SemiBold" FontSize="28"/>
+        </StackPanel>
+
+        <Grid Grid.Row="3" Margin="0,8,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="220"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel x:Name="Options" Orientation="Horizontal">
+                <StackPanel Width="146" Margin="0,0,12,0">
+                    <TextBlock Text="Audio source" Foreground="{StaticResource Secondary}"/>
+                    <ComboBox x:Name="SourceMode" SelectedIndex="0" SelectionChanged="SourceChanged">
+                        <ComboBoxItem Content="System playback"/>
+                        <ComboBoxItem Content="Recorded audio file"/>
+                    </ComboBox>
+                </StackPanel>
+                <StackPanel Width="100" Margin="0,0,12,0">
+                    <TextBlock Text="Recognition" Foreground="{StaticResource Secondary}"/>
+                    <TextBlock Text="Whisper Local" Padding="0,5,0,0"/>
+                </StackPanel>
+                <StackPanel Width="105" Margin="0,0,12,0">
+                    <TextBlock Text="Source language" Foreground="{StaticResource Secondary}"/>
+                    <ComboBox x:Name="Language" DisplayMemberPath="Name" SelectedValuePath="Code"/>
+                </StackPanel>
+                <StackPanel Width="137" Margin="0,0,12,0">
+                    <TextBlock Text="Target language" Foreground="{StaticResource Secondary}"/>
+                    <ComboBox x:Name="TargetMode" SelectedIndex="0" SelectionChanged="BilingualChanged">
+                        <ComboBoxItem Content="English"/>
+                        <ComboBoxItem Content="Original only"/>
+                    </ComboBox>
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="Bilingual" Foreground="{StaticResource Secondary}"/>
+                    <CheckBox x:Name="Bilingual" IsChecked="True" Margin="0,6,0,0"
+                              AutomationProperties.Name="Bilingual" Checked="BilingualChanged" Unchecked="BilingualChanged"/>
+                </StackPanel>
+            </StackPanel>
+            <StackPanel Grid.Column="1" HorizontalAlignment="Stretch">
+                <TextBlock x:Name="Status" Text="Ready" Foreground="{StaticResource Secondary}"
+                           TextAlignment="Right" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Margin="0,3,0,0">
+                    <Button x:Name="StartButton" Click="Start" Content="Start" Background="#075FC1"/>
+                    <Button x:Name="PauseButton" Click="Pause" Content="Pause" Visibility="Collapsed"/>
+                    <Button x:Name="StopButton" Click="Stop" Content="Stop" Background="#BA2731" Visibility="Collapsed"/>
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

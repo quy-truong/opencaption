@@ -30,4 +30,23 @@ Choose the audio source and grant the requested system permissions. On a new lan
 
 ScreenCaptureKit requests screen and system audio access. OpenCaption registers an audio output, excludes its own audio, and does not register a video or microphone output. Apple provides the language resources and handles its download dialog.
 
-This is a development build. The current recognition task can end during a long session and can be restarted with Start. Windows, a separate translation model, and distribution signing are pending.
+This is a development build. The current recognition task can end during a long session and can be restarted with Start. A separate translation model and distribution signing are pending.
+
+## Windows development build
+
+The Windows desktop source lives in `windows/OpenCaption`. It uses WPF, WASAPI playback loopback, and Whisper Local. It accepts a recorded audio file for testing. Japanese → English is the default. The prototype translates into English with Whisper's local speech translation and can display the original transcript alongside it. Selecting **Original only** transcribes without translation.
+
+Windows currently captures the default output device, which can include multiple apps. Per-app capture, additional translation targets such as Vietnamese, and a separate offline translation engine are pending. Apple Intelligence and its glossary workflow are macOS features.
+
+### Build on Windows
+
+Install the .NET 10 SDK. From PowerShell in the checkout:
+
+```powershell
+.\scripts\package-windows.ps1
+.\dist\windows\win-x64\OpenCaption.exe
+```
+
+The publish output includes the .NET runtime. Use `-Runtime win-arm64` to target Windows on ARM. Obtain a matching Windows build of [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases) and select its `whisper-cli.exe` using **Whisper setup**, keeping its DLLs beside it. To include the local Whisper runtime in the package, pass `-WhisperDirectory "C:\path\to\whisper-runtime"`. On the first session, the app asks to download the multilingual Base model and validates it before reuse. Playback frames are piped to Whisper in memory. Saved transcripts are UTF-8 text.
+
+With Inno Setup 6 installed, `-Installer` also creates `dist\windows\OpenCaption-Setup-win-x64.exe`. To build and launch the installer in one step, run `.\scripts\install-windows.ps1`. The installer adds OpenCaption to the current user's Start menu. The Windows build and installer still require validation on a Windows machine.

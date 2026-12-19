@@ -4,3 +4,7 @@
 /dist/
 
 xcuserdata/
+
+/windows/**/bin/
+/windows/**/obj/
+/windows/.vs/
