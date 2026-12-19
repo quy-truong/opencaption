@@ -18,13 +18,13 @@ The script builds OpenCaption and installs it in Applications.
 
 ### Windows
 
-Install the .NET 10 SDK, then run this command in PowerShell:
+Run this command in PowerShell:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-windows.ps1 -Runtime win-x64
 ```
 
-On Windows on ARM, replace `win-x64` with `win-arm64`. The script builds and opens OpenCaption and creates shortcuts on the Desktop and in the Start menu. If Windows is missing the matching Visual C++ Redistributable, install it before using Whisper.
+On Windows on ARM, replace `win-x64` with `win-arm64`. The script installs the .NET 10 SDK through WinGet if it is missing, then builds and opens OpenCaption and creates shortcuts on the Desktop and in the Start menu. If WinGet is unavailable, install the .NET 10 SDK manually. If Windows is missing the matching Visual C++ Redistributable, install it before using Whisper.
 
 ## License
 

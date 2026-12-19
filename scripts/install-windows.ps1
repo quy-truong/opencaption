@@ -8,6 +8,43 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($env:OS -ne 'Windows_NT') { throw 'Run this script on Windows.' }
+
+function Test-DotNet10Sdk {
+    $dotnet = Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $dotnet) { return $false }
+    $versions = & $dotnet.Source --list-sdks
+    return ($LASTEXITCODE -eq 0 -and (@($versions) -match '^10\.').Count -gt 0)
+}
+
+function Update-ProcessPath {
+    $env:Path = (@(
+        [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        [Environment]::GetEnvironmentVariable('Path', 'User')
+        $originalPath
+    ) | Where-Object { $_ }) -join ';'
+}
+
+$originalPath = $env:Path
+if (-not (Test-DotNet10Sdk)) {
+    Update-ProcessPath
+    if (-not (Test-DotNet10Sdk)) {
+        $winget = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $winget) {
+            throw 'WinGet is unavailable. Install the .NET 10 SDK for Windows manually and rerun this script.'
+        }
+
+        Write-Host 'Installing the .NET 10 SDK...'
+        & $winget.Source install --id Microsoft.DotNet.SDK.10 --exact --source winget
+        if ($LASTEXITCODE -ne 0) { throw "WinGet failed to install the .NET 10 SDK (exit code $LASTEXITCODE)." }
+
+        Update-ProcessPath
+        if (-not (Test-DotNet10Sdk)) {
+            throw 'The .NET 10 SDK is still unavailable. Open a new PowerShell window and rerun this script.'
+        }
+    }
+}
+
 $package = @{ Runtime = $Runtime }
 if ($WhisperDirectory) { $package.WhisperDirectory = $WhisperDirectory }
 if ($InnoCompiler) { $package.InnoCompiler = $InnoCompiler }
