@@ -375,7 +375,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var scroll = FindScrollViewer(HistoryList);
         var follow = scroll is null || scroll.ScrollableHeight - scroll.VerticalOffset <= 12;
         _history.Insert(index, caption);
-        if (follow && HistoryRow.Height.Value > 0 && index == _history.Count - 1)
+        if (follow && HistoryList.Visibility == Visibility.Visible && index == _history.Count - 1)
             HistoryList.ScrollIntoView(caption);
     }
 
@@ -439,14 +439,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void ToggleHistory(object sender, RoutedEventArgs args)
     {
-        var expand = HistoryRow.Height.Value == 0;
-        var delta = expand ? 240 : -240;
-        if (WindowState == WindowState.Normal)
+        var expand = HistoryList.Visibility != Visibility.Visible;
+        if (!expand)
         {
-            Top = Math.Max(SystemParameters.VirtualScreenTop, Top - delta);
-            Height += delta;
+            if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
+            Height = MinHeight;
         }
-        HistoryRow.Height = new GridLength(expand ? 240 : 0);
+        else if (WindowState == WindowState.Normal)
+        {
+            var delta = Math.Max(0, Math.Min(240, SystemParameters.WorkArea.Height - ActualHeight));
+            Height = ActualHeight + delta;
+        }
+        HistoryList.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
         HistoryTitle.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
         HistoryButton.Content = expand ? "Hide history" : "Show history";
         if (expand && _history.Count > 0) HistoryList.ScrollIntoView(_history[^1]);

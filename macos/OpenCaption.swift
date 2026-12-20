@@ -10,6 +10,7 @@ struct OpenCaption: App {
             CaptionView().preferredColorScheme(.dark)
         }
         .defaultSize(width: 1040, height: 320)
+        .windowResizability(.contentMinSize)
     }
 }
 
@@ -39,7 +40,6 @@ struct CaptionView: View {
     @State private var importing = false
     @State private var window: NSWindow?
     @State private var historyExpanded = false
-    @State private var historyHeight: CGFloat = 300
     @State private var followsHistoryEnd = true
     @State private var historyPosition = ScrollPosition(edge: .bottom)
     @State private var exportError: String?
@@ -56,6 +56,15 @@ struct CaptionView: View {
             $0.activationPolicy == .regular && $0.bundleIdentifier != nil &&
             $0.bundleIdentifier != Bundle.main.bundleIdentifier
         }
+    }
+
+    private var captionHeight: CGFloat { ceil(fontSize * 4.3) + 28 }
+
+    private var compactContentHeight: CGFloat {
+        captionHeight + 130
+            + (file == nil ? 0 : 30)
+            + (session.downloadProgress == nil ? 0 : 40)
+            + (session.needsPermission ? 50 : 0)
     }
 
     var body: some View {
@@ -95,21 +104,29 @@ struct CaptionView: View {
                         }.padding().frame(width: 290).background(Color(white: 0.14))
                     }
             }
+            .fixedSize(horizontal: false, vertical: true)
             if historyExpanded {
                 historyList
                 Divider()
+            } else {
+                Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: 8) {
                 let visibleOriginal = session.translated.isEmpty ? session.original : session.translatedOriginal
                 if bilingual, !visibleOriginal.isEmpty {
                     Text(visibleOriginal).font(.system(size: fontSize * 0.66)).foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
                 Text(session.translated.isEmpty
                      ? (session.original.isEmpty ? "OpenCaption is ready when you are." : "Waiting for translation…")
                      : session.translated)
                     .font(.system(size: fontSize, weight: .semibold))
+                    .lineLimit(2)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: captionHeight)
+            .clipped()
             Divider()
             if let download = session.downloadProgress {
                 ProgressView(value: download.fraction, total: 1) {
@@ -163,6 +180,7 @@ struct CaptionView: View {
                 Spacer(minLength: 0)
                 sessionControls
             }
+            .fixedSize(horizontal: false, vertical: true)
             if let file {
                 HStack {
                     Text(file.lastPathComponent)
@@ -171,7 +189,7 @@ struct CaptionView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 900, minHeight: 245)
+        .frame(minWidth: 900, minHeight: compactContentHeight + (historyExpanded ? 54 : 0), alignment: .topLeading)
         .background(Color(white: 0.10).opacity(opacity))
         .background(WindowAccess { window in
             self.window = window
@@ -303,7 +321,8 @@ struct CaptionView: View {
             if count < previous { followsHistoryEnd = true }
             if followsHistoryEnd { historyPosition.scrollTo(edge: .bottom) }
         }
-        .frame(height: historyHeight)
+        .frame(minHeight: 0, maxHeight: .infinity)
+        .clipped()
     }
 
     private struct HistoryViewport: Equatable {
@@ -314,12 +333,18 @@ struct CaptionView: View {
     private func toggleHistory() {
         guard let window else { return }
         var frame = window.frame
-        if !historyExpanded {
-            let available = window.screen.map { $0.visibleFrame.height - frame.height } ?? 336
-            historyHeight = min(300, max(0, available - 30))
-            guard historyHeight >= 44 else { return }
+        let available = max(0, (window.screen?.visibleFrame.height ?? frame.height + 300) - frame.height)
+        let delta: CGFloat
+        if historyExpanded {
+            let contentSize = NSSize(width: window.contentLayoutRect.width, height: compactContentHeight)
+            let compactFrame = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize))
+            delta = compactFrame.height - frame.height
+            // SwiftUI still has the expanded minimum until it lays out the next frame.
+            let minSize = window.contentMinSize
+            window.contentMinSize = NSSize(width: minSize.width, height: compactContentHeight)
+        } else {
+            delta = min(300, available)
         }
-        let delta = (historyHeight + 29) * (historyExpanded ? -1 : 1)
         frame.origin.y -= delta
         frame.size.height += delta
         if let screen = window.screen, frame.minY < screen.visibleFrame.minY {
