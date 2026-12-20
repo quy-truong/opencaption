@@ -2,7 +2,6 @@ import AppKit
 import AVFoundation
 
 enum Whisper {
-    static let languages = ["ar", "de", "en", "es", "fr", "hi", "id", "it", "ja", "ko", "nl", "pl", "pt", "ru", "th", "tr", "uk", "vi", "zh"]
     static let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
 
     static var executable: URL? {
@@ -19,7 +18,7 @@ enum Whisper {
     @MainActor
     static func prepare(report: @escaping @MainActor (DownloadProgress) -> Void) async throws -> URL? {
         guard let executable else {
-            throw Failure(message: "Whisper Local needs whisper-cli. Install it with: brew install whisper.cpp")
+            throw Failure(message: "Whisper needs whisper-cli. Install it with: brew install whisper.cpp")
         }
         if !FileManager.default.fileExists(atPath: model.path) {
             let alert = NSAlert()
@@ -44,7 +43,7 @@ enum Whisper {
     static func read(_ file: URL, into input: AsyncStream<Data>.Continuation) throws {
         let audio = try AVAudioFile(forReading: file)
         let converter = PlaybackConverter(format: format)
-        guard let pcm = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 16_000) else {
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: AVAudioFrameCount(audio.processingFormat.sampleRate / 10)) else {
             throw Failure(message: "Unable to allocate an audio buffer.")
         }
         while !Task.isCancelled, audio.framePosition < audio.length {
@@ -57,6 +56,21 @@ enum Whisper {
     static func samples(_ pcm: AVAudioPCMBuffer) -> Data {
         guard let samples = pcm.int16ChannelData?.pointee else { return Data() }
         return Data(bytes: samples, count: Int(pcm.frameLength) * 2)
+    }
+
+    static func containsSpeech(_ pcm: Data) -> Bool {
+        pcm.withUnsafeBytes { bytes in
+            stride(from: 0, to: bytes.count & ~1, by: 2).contains {
+                abs(Int(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: Int16.self)))) > 150
+            }
+        }
+    }
+
+    static func sentences(_ text: String) -> [String] {
+        let separated = text.replacingOccurrences(of: #"([。！？!?]+|\.(?=\s|$))(?=[^。！？!?])"#,
+                                                   with: "$1\n", options: .regularExpression)
+        return separated.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
     }
 
     static func transcribe(_ pcm: Data, executable: URL, model: URL = model, language: String) async throws -> String {

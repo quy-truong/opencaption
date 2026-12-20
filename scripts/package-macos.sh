@@ -16,6 +16,16 @@ if [[ ! "$sdk_major" =~ ^[0-9]+$ ]] || (( sdk_major < 26 )); then
     exit 1
 fi
 
+dotnet=${OPENCAPTION_DOTNET:-dotnet}
+if ! command -v "$dotnet" >/dev/null 2>&1; then
+    echo "Install the .NET 10 SDK to build the offline translation helper." >&2
+    exit 1
+fi
+case "$(uname -m)" in
+    arm64) translation_rid=osx-arm64 ;;
+    x86_64) translation_rid=osx-x64 ;;
+esac
+
 signing_identity=${OPENCAPTION_SIGN_IDENTITY:-}
 if [[ -z "$signing_identity" ]]; then
     identities="$(security find-identity -v -p codesigning)"
@@ -46,6 +56,30 @@ trap 'rm -rf "$staging"' EXIT
 app="$staging/OpenCaption.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin_path/OpenCaption" "$app/Contents/MacOS/"
+translation="$app/Contents/Resources/Translation"
+"$dotnet" publish macos-translation/OpenCaption.Translation.csproj -c Release -r "$translation_rid" --self-contained -o "$translation"
+for dependency in libonnxruntime.dylib Microsoft.ML.Tokenizers.dll translation-languages.json; do
+    if [[ ! -f "$translation/$dependency" ]]; then
+        echo "Missing offline translation dependency: $dependency" >&2
+        exit 1
+    fi
+done
+mkdir -p "$translation/translation"
+tokenizer_source=https://huggingface.co/facebook/m2m100_418M/resolve/55c2e61bbf05dfb8d7abccdc3fae6fc8512fd636
+for name in sentencepiece.bpe.model vocab.json; do
+    curl -fsSL --retry 3 "$tokenizer_source/$name" -o "$translation/translation/$name"
+done
+(
+    cd "$translation/translation"
+    shasum -a 256 -c <<'CHECKSUMS'
+d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a  sentencepiece.bpe.model
+b6e77e474aeea8f441363aca7614317c06381f3eacfe10fb9856d5081d1074cc  vocab.json
+CHECKSUMS
+)
+curl -fsSL --retry 3 https://huggingface.co/kein5/m2m100_418M-onnx-int8/resolve/edfdb3e670e257cee60858861031fe40e2e17934/LICENSE \
+    -o "$translation/translation/LICENSE-M2M100"
+find "$translation" -type f -name '*.dylib' -exec codesign --force --sign "$signing_identity" '{}' \;
+codesign --force --sign "$signing_identity" "$translation/OpenCaption.Translation"
 iconset="$staging/OpenCaption.iconset"
 mkdir "$iconset"
 for size in 16 32 128 256 512; do

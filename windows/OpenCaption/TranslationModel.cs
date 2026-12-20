@@ -8,6 +8,15 @@ namespace OpenCaption;
 internal static class TranslationModel
 {
     private const string BaseUrl = "https://huggingface.co/kein5/m2m100_418M-onnx-int8/resolve/edfdb3e670e257cee60858861031fe40e2e17934/";
+    private const string NllbUrl = "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/6842a46bd2b50502204b6ec3a404c299eb080a25/";
+    private static readonly ModelFile[] NllbFiles =
+    [
+        new("decoder_model_merged_quantized.onnx", 475505771, "dd66608c2a4194e78f95548fa0e64f24302303698c5b09fa8e1f9e16ec00676b"),
+        new("encoder_model_quantized.onnx", 419120483, "5cde664eacba07a62f198857ec6c06e09572b1ebb77c8137f1fa99ac604a3a28"),
+        new("sentencepiece.bpe.model", 4852054, "14bb8dfb35c0ffdea7bc01e56cea38b9e3d5efcdcb9c251d6b40538e1aab555a"),
+        new("tokenizer.json", 17331224, "8ac789ad7dabea44d41537822d48c516ba358374c51813e2cba78c006e150c94")
+    ];
+
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(30) };
     private static readonly ModelFile[] Files =
     [
@@ -17,29 +26,34 @@ internal static class TranslationModel
         new("LICENSE", 1086, "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85")
     ];
 
-    public static string DirectoryPath { get; } = Path.Combine(Whisper.DataDirectory, "m2m100-418m-int8-edfdb3e");
+    public static string DirectoryPath(bool nllb) => Path.Combine(Whisper.DataDirectory,
+        nllb ? "nllb-200-distilled-600m-int8" : "m2m100-418m-int8-edfdb3e");
 
-    private static bool IsReady => Files.All(file =>
+    private static bool IsReady(string directory, ModelFile[] files) => files.All(file =>
     {
-        var info = new FileInfo(Path.Combine(DirectoryPath, file.Name));
+        var info = new FileInfo(Path.Combine(directory, file.Name));
         return info.Exists && info.Length == file.Length;
     });
 
-    public static async Task Prepare(IProgress<string> progress, CancellationToken cancellationToken)
+    public static async Task Prepare(IProgress<string> progress, CancellationToken cancellationToken, bool nllb = false)
     {
-        if (IsReady) return;
+        var directory = DirectoryPath(nllb);
+        var files = nllb ? NllbFiles : Files;
+        var baseUrl = nllb ? NllbUrl : BaseUrl;
+        var modelName = nllb ? "NLLB-200" : "M2M100";
+        if (IsReady(directory, files)) return;
 
-        var staging = DirectoryPath + "." + Guid.NewGuid().ToString("N") + ".part";
+        var staging = directory + "." + Guid.NewGuid().ToString("N") + ".part";
         Directory.CreateDirectory(staging);
         try
         {
-            var total = Files.Sum(file => file.Length);
+            var total = files.Sum(file => file.Length);
             long received = 0;
             var watch = Stopwatch.StartNew();
             var buffer = new byte[65536];
-            foreach (var file in Files)
+            foreach (var file in files)
             {
-                using var response = await Http.GetAsync(BaseUrl + file.Name,
+                using var response = await Http.GetAsync(baseUrl + (nllb && file.Name.EndsWith(".onnx", StringComparison.Ordinal) ? "onnx/" : "") + file.Name,
                     HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -51,31 +65,31 @@ internal static class TranslationModel
                 {
                     length += count;
                     if (length > file.Length)
-                        throw new InvalidDataException($"Invalid M2M100 download size: {file.Name}.");
+                        throw new InvalidDataException($"Invalid {modelName} download size: {file.Name}.");
                     await destination.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
                     hash.AppendData(buffer, 0, count);
                     received += count;
                     if (watch.ElapsedMilliseconds < 200) continue;
-                    progress.Report($"M2M100 {received / (double)total:P0} · {received / 1048576d:0} / {total / 1048576d:0} MiB");
+                    progress.Report($"{modelName} {received / (double)total:P0} · {received / 1048576d:0} / {total / 1048576d:0} MiB");
                     watch.Restart();
                 }
                 if (length != file.Length ||
                     !Convert.ToHexString(hash.GetHashAndReset()).Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"M2M100 download verification failed: {file.Name}.");
+                    throw new InvalidDataException($"{modelName} download verification failed: {file.Name}.");
             }
 
             cancellationToken.ThrowIfCancellationRequested();
             // Serialize publication if two copies of the app download the model at the same time.
-            using var ready = new Mutex(false, @"Local\OpenCaption-M2M100-edfdb3e");
+            using var ready = new Mutex(false, (OperatingSystem.IsWindows() ? @"Local\" : "") + "OpenCaption-" + Path.GetFileName(directory));
             try { ready.WaitOne(); }
             catch (AbandonedMutexException) { }
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!IsReady)
+                if (!IsReady(directory, files))
                 {
-                    if (Directory.Exists(DirectoryPath)) Directory.Delete(DirectoryPath, recursive: true);
-                    Directory.Move(staging, DirectoryPath);
+                    if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+                    Directory.Move(staging, directory);
                 }
             }
             finally { ready.ReleaseMutex(); }

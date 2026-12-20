@@ -87,6 +87,12 @@ try {
         throw 'The native ONNX translation runtime was not published.'
     }
 
+    foreach ($dependency in @('Microsoft.ML.Tokenizers.dll', 'translation-languages.json')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $stage $dependency))) {
+            throw "Missing offline translation dependency: $dependency"
+        }
+    }
+
     $translation = Join-Path $stage 'translation'
     [void](New-Item -ItemType Directory -Path $translation)
     $tokenizerSource = 'https://huggingface.co/facebook/m2m100_418M/resolve/55c2e61bbf05dfb8d7abccdc3fae6fc8512fd636'

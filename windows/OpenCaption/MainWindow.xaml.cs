@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -17,9 +18,11 @@ namespace OpenCaption;
 public partial class MainWindow : Window, INotifyPropertyChanged
 {
     private readonly ObservableCollection<CaptionEntry> _history = [];
+    private readonly GlossaryLibrary _glossaries = new();
     private CaptionEntry? _currentCaption;
     private readonly Stopwatch _clock = new();
     private CancellationTokenSource? _session;
+    private CancellationTokenSource? _captureCancellation;
     private string? _whisperPath;
     private bool _paused;
     private int _captureRevision;
@@ -27,54 +30,26 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private bool _closeAfterStop;
 
     private static readonly string PreferencesPath = Path.Combine(Whisper.DataDirectory, "windows-settings.json");
-    private static readonly LanguageChoice[] Languages =
-    [
-        new("Automatic", "auto"), new("Afrikaans", "af"), new("Albanian", "sq"),
-        new("Amharic", "am"), new("Arabic", "ar"), new("Armenian", "hy"),
-        new("Assamese", "as"), new("Azerbaijani", "az"), new("Bashkir", "ba"),
-        new("Basque", "eu"), new("Belarusian", "be"), new("Bengali", "bn"),
-        new("Bosnian", "bs"), new("Breton", "br"), new("Bulgarian", "bg"),
-        new("Cantonese", "yue"), new("Catalan", "ca"), new("Chinese", "zh"),
-        new("Croatian", "hr"), new("Czech", "cs"), new("Danish", "da"),
-        new("Dutch", "nl"), new("English", "en"), new("Estonian", "et"),
-        new("Faroese", "fo"), new("Finnish", "fi"), new("French", "fr"),
-        new("Galician", "gl"), new("Georgian", "ka"), new("German", "de"),
-        new("Greek", "el"), new("Gujarati", "gu"), new("Haitian Creole", "ht"),
-        new("Hausa", "ha"), new("Hawaiian", "haw"), new("Hebrew", "he"),
-        new("Hindi", "hi"), new("Hungarian", "hu"), new("Icelandic", "is"),
-        new("Indonesian", "id"), new("Italian", "it"), new("Japanese", "ja"),
-        new("Javanese", "jw"), new("Kannada", "kn"), new("Kazakh", "kk"),
-        new("Khmer", "km"), new("Korean", "ko"), new("Lao", "lo"),
-        new("Latin", "la"), new("Latvian", "lv"), new("Lingala", "ln"),
-        new("Lithuanian", "lt"), new("Luxembourgish", "lb"), new("Macedonian", "mk"),
-        new("Malagasy", "mg"), new("Malay", "ms"), new("Malayalam", "ml"),
-        new("Maltese", "mt"), new("Maori", "mi"), new("Marathi", "mr"),
-        new("Mongolian", "mn"), new("Myanmar", "my"), new("Nepali", "ne"),
-        new("Norwegian", "no"), new("Nynorsk", "nn"), new("Occitan", "oc"),
-        new("Pashto", "ps"), new("Persian", "fa"), new("Polish", "pl"),
-        new("Portuguese", "pt"), new("Punjabi", "pa"), new("Romanian", "ro"),
-        new("Russian", "ru"), new("Sanskrit", "sa"), new("Serbian", "sr"),
-        new("Shona", "sn"), new("Sindhi", "sd"), new("Sinhala", "si"),
-        new("Slovak", "sk"), new("Slovenian", "sl"), new("Somali", "so"),
-        new("Spanish", "es"), new("Sundanese", "su"), new("Swahili", "sw"),
-        new("Swedish", "sv"), new("Tagalog", "tl"), new("Tajik", "tg"),
-        new("Tamil", "ta"), new("Tatar", "tt"), new("Telugu", "te"),
-        new("Thai", "th"), new("Tibetan", "bo"), new("Turkish", "tr"),
-        new("Turkmen", "tk"), new("Ukrainian", "uk"), new("Urdu", "ur"),
-        new("Uzbek", "uz"), new("Vietnamese", "vi"), new("Welsh", "cy"),
-        new("Yiddish", "yi"), new("Yoruba", "yo"),
-    ];
+    private static readonly LanguageChoice[] Languages = TranslationLanguages.Whisper
+        .Select(item => new LanguageChoice(item.Value, item.Key))
+        .OrderBy(item => item.Name).Prepend(new("Automatic", "auto")).ToArray();
 
-    private static readonly LanguageChoice[] TargetLanguages =
-    [
-        new("English", "en"), new("Vietnamese", "vi"), new("Japanese", "ja"),
-        new("Malay", "ms"), new("Chinese", "zh"), new("Korean", "ko"),
-        new("Thai", "th"), new("Indonesian", "id"), new("Hindi", "hi"),
-        new("Bengali", "bn"), new("Arabic", "ar"), new("Spanish", "es"),
-        new("French", "fr"), new("German", "de"), new("Portuguese", "pt"),
-        new("Russian", "ru"), new("Italian", "it"), new("Turkish", "tr"),
-        new("Dutch", "nl"), new("Polish", "pl"), new("Original only", "original"),
-    ];
+    private bool UseNllb => (RecognitionMode.SelectedItem as ComboBoxItem)?.Tag as string == "nllb";
+
+    private void UpdateTargets(string? selected)
+    {
+        var languages = UseNllb ? TranslationLanguages.Nllb : OfflineTranslator.LanguageCodes;
+        var targets = languages.Select(code => new LanguageChoice(TranslationLanguages.DisplayName(code), code))
+            .OrderBy(item => item.Name).Append(new("Original only", "original")).ToArray();
+        TargetMode.ItemsSource = targets;
+        var normalized = UseNllb ? TranslationLanguages.NllbCode(selected ?? "en") : selected;
+        if (!UseNllb && normalized is not null && !targets.Any(item => item.Code == normalized))
+            normalized = TranslationLanguages.Whisper.Keys.FirstOrDefault(code =>
+                TranslationLanguages.NllbCode(code) == normalized);
+        normalized = normalized is null ? null : OfflineTranslator.NormalizeLanguage(normalized);
+        TargetMode.SelectedValue = targets.Any(item => item.Code == normalized)
+            ? normalized : UseNllb ? "eng_Latn" : "en";
+    }
 
     public MainWindow()
     {
@@ -82,8 +57,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         DataContext = this;
         HistoryList.ItemsSource = _history;
         RecognitionLanguageSelector.ItemsSource = Languages;
-        TargetMode.ItemsSource = TargetLanguages;
         RestorePreferences();
+        RecognitionMode.SelectionChanged += (_, args) => UpdateTargets(TargetLanguage);
         SourceInitialized += (_, _) => ApplyPin();
         Deactivated += (_, _) =>
         {
@@ -91,21 +66,30 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         };
         _ready = true;
         BilingualChanged(this, new RoutedEventArgs());
+        try { _glossaries.Reload(); UpdateGlossaryStatus(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            GlossaryButton.ToolTip = error.Message;
+        }
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
-    private string TargetLanguage => (string?)TargetMode.SelectedValue ?? "en";
+    private string TargetLanguage => (string?)TargetMode.SelectedValue ?? (UseNllb ? "eng_Latn" : "en");
+    private static string TranslationSource(string source, bool nllb) => nllb
+        ? TranslationLanguages.NllbCode(source) : OfflineTranslator.NormalizeLanguage(source);
     public bool ShowOriginal => Bilingual.IsChecked == true &&
-        TargetLanguage != "original" && (RecognitionLanguageSelector.SelectedValue as string) != TargetLanguage;
+        TargetLanguage != "original" && TranslationSource((string?)RecognitionLanguageSelector.SelectedValue ?? "", UseNllb) != TargetLanguage;
 
     private async void Start(object sender, RoutedEventArgs args)
     {
         if (_session is not null) return;
+        var nllb = UseNllb;
+        var modelName = nllb ? "NLLB-200" : "M2M100";
         var executable = Whisper.FindExecutable(_whisperPath);
         if (executable is null)
         {
             MessageBox.Show(this, "Select whisper-cli.exe from the Windows whisper.cpp release using Whisper setup.",
-                "Whisper Local", MessageBoxButton.OK, MessageBoxImage.Information);
+                $"Whisper + {modelName}", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         string? file = null;
@@ -117,17 +101,30 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         if (!System.IO.File.Exists(Whisper.ModelPath) &&
             MessageBox.Show(this, "Download the multilingual Whisper Base model (approximately 142 MiB)?",
-                "Whisper Local", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+                $"Whisper + {modelName}", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
             return;
 
         var language = (string?)RecognitionLanguageSelector.SelectedValue ?? "ja";
         var target = TargetLanguage;
-        var translate = target != "original" && OfflineTranslator.NormalizeLanguage(language) != target;
+        var translate = target != "original" && TranslationSource(language, nllb) != target;
         string? translationNotice = null;
-        if (translate && language != "auto" && !OfflineTranslator.Supports(language))
+        if (translate && language != "auto" && !OfflineTranslator.Supports(language, nllb))
         {
             translationNotice = "Translation unavailable for this source";
             translate = false;
+        }
+        GlossaryTerms? glossaryTerms = null;
+        if (translate)
+        {
+            try { _glossaries.Reload(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            {
+                MessageBox.Show(this, error.Message, "Could not load glossaries", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+            if (_glossaries.Active is { } glossary)
+                glossaryTerms = new GlossaryTerms(GlossaryMarkdown.Terms(glossary.Markdown,
+                    TranslationLanguages.DisplayName(target), target));
         }
         using var session = new CancellationTokenSource();
         _session = session;
@@ -162,43 +159,165 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _clock.Restart();
             SetStatus(translationNotice ?? "Listening");
 
-            await Task.Run(async () =>
+            using var captureCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+            _captureCancellation = captureCancellation;
+            var captureToken = captureCancellation.Token;
+            var recognized = Channel.CreateUnbounded<(CaptionEntry Caption, string? Language)>(
+                new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+            var recognition = Task.Run(async () =>
             {
-                var chunks = file is null ? Audio.Playback(token) : Audio.File(file, token);
-                await foreach (var chunk in chunks.WithCancellation(token))
+                try
                 {
+                    var sequence = 0;
+                    var quietBytes = 0;
+                    var lastPreview = 0L;
+                    var checkedPause = false;
                     var revision = Volatile.Read(ref _captureRevision);
-                    if (Volatile.Read(ref _paused) || !Audio.ContainsAudio(chunk)) continue;
-                    var wave = Audio.ToWave(chunk);
-                    var (original, detectedLanguage) = await Whisper.Recognize(executable, wave, language, token);
-                    if (string.IsNullOrWhiteSpace(original)) continue;
-                    var translation = original;
-                    if (translate)
+                    using var audio = new MemoryStream();
+                    var chunks = file is null ? Audio.Playback(captureToken) : Audio.File(file, captureToken);
+
+                    async Task RecognizeSegment(bool force, bool pauseCandidate)
                     {
-                        translationNotice = detectedLanguage is null ? "Select a source language to translate"
-                            : !OfflineTranslator.Supports(detectedLanguage) ? "Translation unavailable for this source"
-                            : null;
-                        if (translationNotice is null && OfflineTranslator.NormalizeLanguage(detectedLanguage!) != target)
+                        if (audio.Length == 0) return;
+                        var (original, detected) = await Whisper.Recognize(executable, Audio.ToWave(audio.ToArray()), language, token);
+                        if (revision != Volatile.Read(ref _captureRevision)) return;
+                        var final = force || (pauseCandidate && original.Length > 0 && "。！？!?.".Contains(original[^1]));
+                        lastPreview = audio.Length;
+                        checkedPause |= pauseCandidate;
+                        if (final)
                         {
-                            translator ??= await PrepareTranslation(translationProgress, token);
-                            translation = translator.Translate(original, detectedLanguage!, target, token);
-                            if (string.IsNullOrWhiteSpace(translation))
-                            {
-                                translation = original;
-                                translationNotice = "No translation for this caption";
-                            }
+                            audio.SetLength(0);
+                            quietBytes = 0;
+                            lastPreview = 0;
+                            checkedPause = false;
+                        }
+                        var elapsed = _clock.Elapsed;
+                        var timestamp = elapsed.ToString(elapsed.TotalHours >= 1 ? @"h\:mm\:ss" : @"mm\:ss");
+                        var sentences = final
+                            ? System.Text.RegularExpressions.Regex.Replace(original, @"([。！？!?]+|\.(?=\s|$))(?=[^。！？!?])", "$1\n")
+                                .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                            : [original];
+                        foreach (var sentence in sentences)
+                        {
+                            if (string.IsNullOrWhiteSpace(sentence)) continue;
+                            var caption = new CaptionEntry(timestamp, sentence, "", sequence++, final);
+                            if (final) await Dispatcher.InvokeAsync(() => StoreHistory(caption));
+                            recognized.Writer.TryWrite((caption, detected));
                         }
                     }
-                    await Dispatcher.InvokeAsync(() =>
+
+                    try
                     {
-                        if (!token.IsCancellationRequested && !_paused && revision == _captureRevision)
+                        await foreach (var chunk in chunks.WithCancellation(captureToken))
                         {
-                            SetStatus(translationNotice ?? "Listening");
-                            AppendCaption(original, translation);
+                            var currentRevision = Volatile.Read(ref _captureRevision);
+                            if (revision != currentRevision)
+                            {
+                                revision = currentRevision;
+                                audio.SetLength(0);
+                                quietBytes = 0;
+                                lastPreview = 0;
+                                checkedPause = false;
+                            }
+                            if (Volatile.Read(ref _paused)) continue;
+                            if (Audio.ContainsAudio(chunk))
+                            {
+                                quietBytes = 0;
+                                checkedPause = false;
+                            }
+                            else
+                            {
+                                if (audio.Length == 0) continue;
+                                quietBytes += chunk.Length;
+                            }
+                            audio.Write(chunk);
+                            var forced = audio.Length >= 384_000 || quietBytes >= 32_000;
+                            var pauseCandidate = quietBytes >= 17_600 && !checkedPause;
+                            if (forced || pauseCandidate || audio.Length - lastPreview >= 64_000)
+                                await RecognizeSegment(forced, pauseCandidate);
                         }
-                    });
+                    }
+                    catch (OperationCanceledException) when (captureToken.IsCancellationRequested && !token.IsCancellationRequested)
+                    {
+                    }
+                    if (!token.IsCancellationRequested && !_paused) await RecognizeSegment(true, false);
+                    recognized.Writer.TryComplete();
                 }
-            }, token);
+                catch (Exception) when (captureToken.IsCancellationRequested)
+                {
+                    recognized.Writer.TryComplete();
+                }
+                catch (Exception error)
+                {
+                    recognized.Writer.TryComplete(error);
+                }
+            });
+
+            try
+            {
+                await Task.Run(async () =>
+                {
+                    var pending = new List<(CaptionEntry Caption, string? Language)>();
+                    while (pending.Count > 0 || await recognized.Reader.WaitToReadAsync(token))
+                    {
+                        while (recognized.Reader.TryRead(out var item))
+                        {
+                            if (pending.Count > 0 && !pending[^1].Caption.Final) pending.RemoveAt(pending.Count - 1);
+                            pending.Add(item);
+                        }
+                        var newest = pending[^1];
+                        pending.RemoveAt(pending.Count - 1);
+                        var batch = pending.Take(2).Prepend(newest).ToArray();
+                        pending.RemoveRange(0, batch.Length - 1);
+                        var completed = batch.Select(item => item.Caption with { Translation = item.Caption.Original }).ToArray();
+                        if (translate)
+                        {
+                            var supported = batch.Select((item, index) => (item.Language, Index: index))
+                                .Where(item => item.Language is not null && OfflineTranslator.Supports(item.Language, nllb))
+                                .ToArray();
+                            translationNotice = newest.Language is null ? "Select a source language to translate"
+                                : !OfflineTranslator.Supports(newest.Language, nllb) ? "Translation unavailable for this source"
+                                : null;
+                            foreach (var group in supported.GroupBy(item => TranslationSource(item.Language!, nllb)))
+                            {
+                                if (group.Key == target) continue;
+                                translator ??= await PrepareTranslation(translationProgress, token);
+                                var indices = group.Select(item => item.Index).ToArray();
+                                var texts = indices.Select(index => completed[index].Original).ToArray();
+                                var outputs = translator.TranslateBatch(texts, group.Key, target, token);
+                                for (var row = 0; row < indices.Length; row++)
+                                {
+                                    var index = indices[row];
+                                    var original = texts[row];
+                                    var output = outputs[row];
+                                    string Translate(string fragment) => fragment == original ? output :
+                                        translator.Translate(fragment, group.Key, target, token);
+                                    var result = glossaryTerms?.Translate(original, group.Key, target, Translate) ?? output;
+                                    if (string.IsNullOrWhiteSpace(result) && index == 0)
+                                        translationNotice = "No translation for this caption";
+                                    completed[index] = completed[index] with
+                                    {
+                                        Translation = string.IsNullOrWhiteSpace(result) ? original : result
+                                    };
+                                }
+                            }
+                        }
+
+                        await Dispatcher.InvokeAsync(() =>
+                        {
+                            if (token.IsCancellationRequested) return;
+                            if (!captureToken.IsCancellationRequested && !_paused) SetStatus(translationNotice ?? "Listening");
+                            foreach (var caption in completed) AppendCaption(caption);
+                        });
+                    }
+                }, token);
+            }
+            finally
+            {
+                captureCancellation.Cancel();
+                await recognition;
+                _captureCancellation = null;
+            }
             SetStatus(translationNotice is null ? "Finished" : $"Finished · {translationNotice}");
         }
         catch (Exception) when (token.IsCancellationRequested)
@@ -225,38 +344,59 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             {
                 preparingTranslation = true;
                 PauseButton.IsEnabled = false;
-                SetStatus("Preparing M2M100…");
+                SetStatus($"Preparing {modelName}…");
             });
             try
             {
-                await TranslationModel.Prepare(progress, ct).ConfigureAwait(false);
-                return await Task.Run(() => new OfflineTranslator(), ct).ConfigureAwait(false);
+                await TranslationModel.Prepare(progress, ct, nllb).ConfigureAwait(false);
+                return await Task.Run(() => new OfflineTranslator(nllb), ct).ConfigureAwait(false);
             }
             finally
             {
                 await Dispatcher.InvokeAsync(() =>
                 {
                     preparingTranslation = false;
-                    PauseButton.IsEnabled = !ct.IsCancellationRequested;
+                    PauseButton.IsEnabled = !ct.IsCancellationRequested && _captureCancellation?.IsCancellationRequested != true;
                 });
             }
         }
     }
 
-    private void AppendCaption(string original, string translation)
+    private void StoreHistory(CaptionEntry caption)
     {
-        if (_currentCaption is { } previous)
+        var index = _history.Count;
+        while (index > 0 && _history[index - 1].Sequence > caption.Sequence) index--;
+        if (index > 0 && _history[index - 1].Sequence == caption.Sequence)
         {
-            var scroll = FindScrollViewer(HistoryList);
-            var follow = scroll is null || scroll.ScrollableHeight - scroll.VerticalOffset <= 12;
-            _history.Add(previous);
-            if (follow && HistoryRow.Height.Value > 0) HistoryList.ScrollIntoView(previous);
+            _history[index - 1] = caption;
+            return;
         }
-        var timestamp = _clock.Elapsed.ToString(_clock.Elapsed.TotalHours >= 1 ? @"h\:mm\:ss" : @"mm\:ss");
-        _currentCaption = new CaptionEntry(timestamp, original, translation);
-        OriginalCaption.Text = original;
-        OriginalCaption.Visibility = ShowOriginal && original != translation ? Visibility.Visible : Visibility.Collapsed;
-        Caption.Text = translation;
+
+        var scroll = FindScrollViewer(HistoryList);
+        var follow = scroll is null || scroll.ScrollableHeight - scroll.VerticalOffset <= 12;
+        _history.Insert(index, caption);
+        if (follow && HistoryRow.Height.Value > 0 && index == _history.Count - 1)
+            HistoryList.ScrollIntoView(caption);
+    }
+
+    private void AppendCaption(CaptionEntry caption)
+    {
+        if (_currentCaption is { } current)
+        {
+            if (current.Sequence > caption.Sequence)
+            {
+                if (caption.Final) StoreHistory(caption);
+                return;
+            }
+            if (current.Final) StoreHistory(current);
+        }
+
+        var pending = _history.FirstOrDefault(item => item.Sequence == caption.Sequence);
+        if (pending is not null) _history.Remove(pending);
+        _currentCaption = caption;
+        OriginalCaption.Text = caption.Original;
+        OriginalCaption.Visibility = ShowOriginal && caption.Original != caption.Translation ? Visibility.Visible : Visibility.Collapsed;
+        Caption.Text = caption.Translation;
         ExportButton.IsEnabled = true;
     }
 
@@ -271,12 +411,19 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void Stop(object sender, RoutedEventArgs args)
     {
         StopButton.IsEnabled = false;
-        _session?.Cancel();
+        if (_captureCancellation is { } capture)
+        {
+            PauseButton.IsEnabled = false;
+            SetStatus("Finishing translations…");
+            capture.Cancel();
+        }
+        else _session?.Cancel();
     }
 
     private void SetSessionControls(bool running, bool starting)
     {
         Options.IsEnabled = RuntimeButton.IsEnabled = !running;
+        GlossaryButton.IsEnabled = !running;
         StartButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
         PauseButton.Visibility = StopButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         PauseButton.IsEnabled = running && !starting;
@@ -310,7 +457,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_currentCaption is not { } current) return;
         var dialog = new SaveFileDialog { Filter = "Text file|*.txt", FileName = "OpenCaption-Transcript.txt" };
         if (dialog.ShowDialog(this) != true) return;
-        var text = string.Join("\n\n", _history.Append(current).Select(item =>
+        var text = string.Join("\n\n", _history.Append(current).Where(item => item.Final).OrderBy(item => item.Sequence).Select(item =>
             $"[{item.Timestamp}]\n{item.Original}\n{item.Translation}"));
         try { System.IO.File.WriteAllText(dialog.FileName, text + "\n", new UTF8Encoding(false)); }
         catch (IOException error) { MessageBox.Show(this, error.Message, "Could not save transcript"); }
@@ -323,6 +470,27 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (picker.ShowDialog(this) != true) return;
         _whisperPath = picker.FileName;
         SavePreferences();
+    }
+
+    private void OpenGlossaries(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            _glossaries.Reload();
+            new GlossaryWindow(_glossaries) { Owner = this }.ShowDialog();
+            UpdateGlossaryStatus();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            MessageBox.Show(this, error.Message, "Could not load glossaries", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void UpdateGlossaryStatus()
+    {
+        var active = _glossaries.Active;
+        GlossaryButton.ToolTip = active is null ? "No active glossary" : $"Active glossary: {active.Name}";
+        SetStatus(active is null ? "Ready" : $"Glossary: {active.Name}");
     }
 
     private void WindowClosing(object? sender, CancelEventArgs args)
@@ -390,7 +558,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _whisperPath = preferences?.WhisperPath;
         SourceMode.SelectedIndex = preferences?.FileSource == true ? 1 : 0;
         var target = preferences?.TargetLanguage ?? (preferences?.OriginalOnly == true ? "original" : "en");
-        TargetMode.SelectedValue = TargetLanguages.Any(item => item.Code == target) ? target : "en";
+        RecognitionMode.SelectedIndex = 0;
+        UpdateTargets(target);
         Bilingual.IsChecked = preferences?.Bilingual ?? true;
         Pin.IsChecked = preferences?.Pinned ?? false;
     }
@@ -401,7 +570,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             Directory.CreateDirectory(Whisper.DataDirectory);
             var json = JsonSerializer.Serialize(new Preferences(_whisperPath, (string?)RecognitionLanguageSelector.SelectedValue,
-                SourceMode.SelectedIndex == 1, TargetLanguage == "original", Bilingual.IsChecked == true, Topmost, TargetLanguage));
+                SourceMode.SelectedIndex == 1, TargetLanguage == "original", Bilingual.IsChecked == true, Topmost, TargetLanguage, UseNllb ? "nllb" : "m2m100"));
             System.IO.File.WriteAllText(PreferencesPath, json);
         }
         catch (IOException) { }
@@ -419,8 +588,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         return null;
     }
 
-    public sealed record CaptionEntry(string Timestamp, string Original, string Translation);
+    public sealed record CaptionEntry(string Timestamp, string Original, string Translation, int Sequence, bool Final);
     private sealed record LanguageChoice(string Name, string Code);
     private sealed record Preferences(string? WhisperPath, string? Language, bool FileSource, bool OriginalOnly,
-        bool Bilingual, bool Pinned, string? TargetLanguage = null);
+        bool Bilingual, bool Pinned, string? TargetLanguage = null, string? TranslationModel = null);
 }

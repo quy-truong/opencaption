@@ -20,6 +20,7 @@ struct CaptionView: View {
     @AppStorage("audioSource") private var audioSource = "com.microsoft.teams2"
     @AppStorage("whisperSource") private var whisperSource = "ja"
     @AppStorage("whisperTarget") private var whisperTarget = "en"
+    @AppStorage("nllbTarget") private var nllbTarget = "eng_Latn"
     @AppStorage("recognition") private var recognition = ""
     private static let intelligencePreset = "Apple Native + Apple Intelligence"
     @AppStorage("bilingual") private var bilingual = true
@@ -29,6 +30,7 @@ struct CaptionView: View {
     @State private var configuration: TranslationSession.Configuration?
     @State private var file: URL?
     @State private var working = false
+    @State private var startTask: Task<Void, Never>?
     @State private var intelligenceSetupMessage = ""
     @State private var showingIntelligenceSetup = false
     @StateObject private var glossaries = GlossaryLibrary()
@@ -42,9 +44,12 @@ struct CaptionView: View {
     @State private var historyPosition = ScrollPosition(edge: .bottom)
     @State private var exportError: String?
 
-    private var usesWhisper: Bool { recognition == "Whisper Local" }
+    private static let m2m100Preset = "Whisper + M2M100"
+    private static let nllbPreset = "Whisper + NLLB-200"
+    private var usesNllb: Bool { recognition == Self.nllbPreset }
+    private var usesWhisper: Bool { usesNllb || recognition == Self.m2m100Preset || recognition == "Whisper Local" }
     private var selectedSource: String { usesWhisper ? whisperSource : source }
-    private var selectedTarget: String { usesWhisper ? whisperTarget : target }
+    private var selectedTarget: String { usesNllb ? nllbTarget : usesWhisper ? whisperTarget : target }
 
     private var applications: [NSRunningApplication] {
         NSWorkspace.shared.runningApplications.filter {
@@ -73,7 +78,7 @@ struct CaptionView: View {
                 .disabled(session.history.isEmpty)
                 Toggle(isOn: $pinned) { toolbarIcon("pin") }
                     .toggleStyle(.button).help("Always on top")
-                if recognition == Self.intelligencePreset {
+                if recognition != "Apple Native" {
                     Button { showingGlossary = true } label: { toolbarIcon("book.closed") }
                         .help("Glossary")
                         .accessibilityLabel("Glossary")
@@ -95,10 +100,13 @@ struct CaptionView: View {
                 Divider()
             }
             VStack(alignment: .leading, spacing: 8) {
-                if bilingual, !session.original.isEmpty {
-                    Text(session.original).font(.system(size: fontSize * 0.66)).foregroundStyle(.secondary)
+                let visibleOriginal = session.translated.isEmpty ? session.original : session.translatedOriginal
+                if bilingual, !visibleOriginal.isEmpty {
+                    Text(visibleOriginal).font(.system(size: fontSize * 0.66)).foregroundStyle(.secondary)
                 }
-                Text(session.translated.isEmpty ? "OpenCaption is ready when you are." : session.translated)
+                Text(session.translated.isEmpty
+                     ? (session.original.isEmpty ? "OpenCaption is ready when you are." : "Waiting for translation…")
+                     : session.translated)
                     .font(.system(size: fontSize, weight: .semibold))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -135,14 +143,14 @@ struct CaptionView: View {
                         Picker("Recognition", selection: $recognition) {
                             Text("Apple Native").tag("Apple Native")
                             Text("Apple Intelligence").tag(Self.intelligencePreset)
-                            Text("Whisper Local").tag("Whisper Local")
+                            Text(Self.m2m100Preset).tag(Self.m2m100Preset)
                         }.labelsHidden()
                     }
                     labeled("Language") {
                         HStack(spacing: 5) {
                             languagePicker("Source", selection: usesWhisper ? $whisperSource : $source, options: session.languages)
                             Image(systemName: "arrow.right")
-                            languagePicker("Target", selection: usesWhisper ? $whisperTarget : $target, options: session.targets)
+                            languagePicker("Target", selection: usesNllb ? $nllbTarget : usesWhisper ? $whisperTarget : $target, options: session.targets)
                         }
                     }
                 }.disabled(session.active || working || session.busy)
@@ -172,13 +180,14 @@ struct CaptionView: View {
             window.backgroundColor = .clear
         })
         .onAppear {
+            if recognition == "Whisper Local" || usesNllb { recognition = Self.m2m100Preset }
             if recognition.isEmpty {
-                recognition = session.intelligenceAvailable ? Self.intelligencePreset : "Apple Native"
+                recognition = session.intelligenceAvailable ? Self.intelligencePreset : Self.m2m100Preset
             }
         }
         .onChange(of: pinned) { _, on in window?.level = on ? .floating : .normal }
         .onChange(of: audioSource) { _, _ in session.clearPlaybackPermissionWarning() }
-        .task(id: [recognition, selectedSource]) { await session.discover(source: selectedSource, whisper: usesWhisper) }
+        .task(id: [recognition, selectedSource]) { await session.discover(source: selectedSource, whisper: usesWhisper, nllb: usesNllb) }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) {
             if case let .success(url) = $0 { file = url }
         }
@@ -219,12 +228,15 @@ struct CaptionView: View {
             HStack(spacing: 12) {
                 if session.active {
                     Button(session.paused ? "Resume" : "Pause") { session.pauseOrResume() }
+                        .disabled(session.busy)
                         .fixedSize()
-                    Button("Stop") { Task { await session.finish() } }
+                    Button("Stop") { Task { await session.stop() } }
                         .buttonStyle(.borderedProminent)
                         .tint(.red)
                         .disabled(session.busy)
                         .fixedSize()
+                } else if usesWhisper && working {
+                    Button("Stop") { startTask?.cancel() }.fixedSize()
                 } else {
                     Button("Start") { begin() }
                         .keyboardShortcut(.defaultAction)
@@ -370,8 +382,8 @@ struct CaptionView: View {
         }
         session.clearPlaybackPermissionWarning()
         working = true
-        Task {
-            if selectedSource != selectedTarget {
+        startTask = Task {
+            if !usesWhisper, selectedSource != selectedTarget {
                 let spoken = Locale.Language(identifier: selectedSource)
                 let output = Locale.Language(identifier: selectedTarget)
                 if await LanguageAvailability().status(from: spoken, to: output) == .supported {
@@ -386,7 +398,7 @@ struct CaptionView: View {
 
     private func startSession() async {
         await session.start(source: selectedSource, target: selectedTarget, bundleID: audioSource,
-                            intelligence: recognition == Self.intelligencePreset, whisper: usesWhisper, file: file, glossary: glossaries.activeText)
+                            intelligence: recognition == Self.intelligencePreset, whisper: usesWhisper, nllb: usesNllb, file: file, glossary: glossaries.activeText)
     }
 }
 

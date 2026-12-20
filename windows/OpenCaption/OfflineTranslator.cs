@@ -7,13 +7,9 @@ namespace OpenCaption;
 
 internal sealed class OfflineTranslator : IDisposable
 {
-    // M2M100 assigns language-token IDs after the base vocabulary, in this order.
-    private static readonly string[] LanguageCodes =
-        ("af am ar ast az ba be bg bn br bs ca ceb cs cy da de el en es et fa ff fi fr fy ga gd gl gu " +
-         "ha he hi hr ht hu hy id ig ilo is it ja jv ka kk km kn ko lb lg ln lo lt lv mg mk ml mn mr " +
-         "ms my ne nl no ns oc or pa pl ps pt ro ru sd si sk sl so sq sr ss su sv sw ta th tl tn tr " +
-         "uk ur uz vi wo xh yi yo zh zu").Split(' ');
+    public static string[] LanguageCodes => TranslationLanguages.M2M100;
 
+    private readonly bool _nllb;
     private readonly SentencePieceTokenizer _tokenizer;
     private readonly Dictionary<string, int> _vocabulary;
     private readonly Dictionary<int, int> _pieceIds;
@@ -21,16 +17,40 @@ internal sealed class OfflineTranslator : IDisposable
     private readonly InferenceSession _decoder;
 
     public static string NormalizeLanguage(string code) => code == "jw" ? "jv" : code;
-    public static bool Supports(string code) => Array.IndexOf(LanguageCodes, NormalizeLanguage(code)) >= 0;
+    public static bool Supports(string code, bool nllb = false) => nllb
+        ? TranslationLanguages.Nllb.Contains(TranslationLanguages.NllbCode(code))
+        : Array.IndexOf(TranslationLanguages.M2M100, NormalizeLanguage(code)) >= 0;
 
-    public OfflineTranslator()
+    public OfflineTranslator(bool nllb = false)
     {
-        var tokenizerPath = Path.Combine(AppContext.BaseDirectory, "translation");
+        _nllb = nllb;
+        var directory = TranslationModel.DirectoryPath(nllb);
+        var tokenizerPath = nllb ? directory : Path.Combine(AppContext.BaseDirectory, "translation");
         using var model = System.IO.File.OpenRead(Path.Combine(tokenizerPath, "sentencepiece.bpe.model"));
         _tokenizer = SentencePieceTokenizer.Create(model, false, false);
-        using var vocabulary = System.IO.File.OpenRead(Path.Combine(tokenizerPath, "vocab.json"));
-        _vocabulary = JsonSerializer.Deserialize<Dictionary<string, int>>(vocabulary)
-            ?? throw new InvalidDataException("The M2M100 vocabulary is empty.");
+        if (nllb)
+        {
+            using var document = JsonDocument.Parse(System.IO.File.ReadAllBytes(Path.Combine(directory, "tokenizer.json")));
+            _vocabulary = new Dictionary<string, int>(StringComparer.Ordinal);
+            var vocabulary = document.RootElement.GetProperty("model").GetProperty("vocab");
+            if (vocabulary.ValueKind == JsonValueKind.Array)
+            {
+                var index = 0;
+                foreach (var piece in vocabulary.EnumerateArray()) _vocabulary[piece[0].GetString()!] = index++;
+            }
+            else
+            {
+                foreach (var piece in vocabulary.EnumerateObject()) _vocabulary[piece.Name] = piece.Value.GetInt32();
+            }
+            foreach (var token in document.RootElement.GetProperty("added_tokens").EnumerateArray())
+                _vocabulary[token.GetProperty("content").GetString()!] = token.GetProperty("id").GetInt32();
+        }
+        else
+        {
+            using var vocabulary = System.IO.File.OpenRead(Path.Combine(tokenizerPath, "vocab.json"));
+            _vocabulary = JsonSerializer.Deserialize<Dictionary<string, int>>(vocabulary)
+                ?? throw new InvalidDataException("The M2M100 vocabulary is empty.");
+        }
         _pieceIds = _vocabulary
             .Where(entry => _tokenizer.Vocabulary.ContainsKey(entry.Key))
             .ToDictionary(entry => entry.Value, entry => _tokenizer.Vocabulary[entry.Key]);
@@ -39,10 +59,10 @@ internal sealed class OfflineTranslator : IDisposable
             IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
             EnableCpuMemArena = false
         };
-        _encoder = new InferenceSession(Path.Combine(TranslationModel.DirectoryPath, "encoder_model_quantized.onnx"), options);
+        _encoder = new InferenceSession(Path.Combine(directory, "encoder_model_quantized.onnx"), options);
         try
         {
-            _decoder = new InferenceSession(Path.Combine(TranslationModel.DirectoryPath, "decoder_model_merged_quantized.onnx"), options);
+            _decoder = new InferenceSession(Path.Combine(directory, "decoder_model_merged_quantized.onnx"), options);
         }
         catch
         {
@@ -51,28 +71,42 @@ internal sealed class OfflineTranslator : IDisposable
         }
     }
 
-    public string Translate(string text, string source, string target, CancellationToken cancellationToken)
+    public string Translate(string text, string source, string target, CancellationToken cancellationToken) =>
+        TranslateBatch([text], source, target, cancellationToken)[0];
+
+    public string[] TranslateBatch(IReadOnlyList<string> texts, string source, string target,
+        CancellationToken cancellationToken)
     {
+        if (texts.Count == 0) return [];
         var end = _vocabulary["</s>"];
         var unknown = _vocabulary["<unk>"];
-        var sourceId = _vocabulary.Count + Array.IndexOf(LanguageCodes, NormalizeLanguage(source));
-        var targetId = _vocabulary.Count + Array.IndexOf(LanguageCodes, target);
-        var pieces = _tokenizer.EncodeToTokens(text, out _);
-        var input = new long[pieces.Count + 2];
-        input[0] = sourceId;
-        for (var index = 0; index < pieces.Count; index++)
-            input[index + 1] = _vocabulary.GetValueOrDefault(pieces[index].Value, unknown);
-        input[^1] = end;
+        var sourceId = LanguageId(source);
+        var targetId = LanguageId(target);
+        var encodedTexts = texts.Select(text => _tokenizer.EncodeToTokens(text, out _)).ToArray();
+        var batch = texts.Count;
+        var width = encodedTexts.Max(pieces => pieces.Count) + 2;
+        var input = Enumerable.Repeat((long)_vocabulary["<pad>"], batch * width).ToArray();
+        var attention = new long[input.Length];
+        for (var row = 0; row < batch; row++)
+        {
+            var offset = row * width;
+            var pieces = encodedTexts[row];
+            input[offset] = sourceId;
+            for (var index = 0; index < pieces.Count; index++)
+                input[offset + index + 1] = _vocabulary.GetValueOrDefault(pieces[index].Value, unknown);
+            input[offset + pieces.Count + 1] = end;
+            Array.Fill(attention, 1L, offset, pieces.Count + 2);
+        }
         using var options = new RunOptions();
         using var cancellation = cancellationToken.Register(() => options.Terminate = true);
         cancellationToken.ThrowIfCancellationRequested();
 
-        using var ids = OrtValue.CreateTensorValueFromMemory(input, [1, input.Length]);
-        using var mask = OrtValue.CreateTensorValueFromMemory(Enumerable.Repeat(1L, input.Length).ToArray(), [1, input.Length]);
+        using var ids = OrtValue.CreateTensorValueFromMemory(input, [batch, width]);
+        using var mask = OrtValue.CreateTensorValueFromMemory(attention, [batch, width]);
         using var encoded = _encoder.Run(options,
             new Dictionary<string, OrtValue> { ["input_ids"] = ids, ["attention_mask"] = mask },
             _encoder.OutputNames);
-        using var emptyCache = OrtValue.CreateTensorValueFromMemory(Array.Empty<float>(), [1, 16, 0, 64]);
+        using var emptyCache = OrtValue.CreateTensorValueFromMemory(Array.Empty<float>(), [batch, 16, 0, 64]);
         using var withoutCache = OrtValue.CreateTensorValueFromMemory(new[] { false }, [1]);
         using var withCache = OrtValue.CreateTensorValueFromMemory(new[] { true }, [1]);
         var names = _decoder.OutputNames.ToArray();
@@ -85,17 +119,17 @@ internal sealed class OfflineTranslator : IDisposable
             ["encoder_attention_mask"] = mask,
             ["encoder_hidden_states"] = encoded.First()
         };
-        var output = new List<int>();
+        var output = texts.Select(_ => new List<int>()).ToArray();
         IDisposableReadOnlyCollection<OrtValue>? initial = null;
         IDisposableReadOnlyCollection<OrtValue>? previous = null;
         try
         {
             // M2M100 starts at EOS and forces the requested language as its first token.
-            var token = end;
+            var tokens = Enumerable.Repeat((long)end, batch).ToArray();
             for (var step = 0; step < 256; step++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                using var current = OrtValue.CreateTensorValueFromMemory(new[] { (long)token }, [1, 1]);
+                using var current = OrtValue.CreateTensorValueFromMemory(tokens, [batch, 1]);
                 inputs["input_ids"] = current;
                 inputs["use_cache_branch"] = previous is null ? withoutCache : withCache;
                 foreach (var cache in cacheInputs)
@@ -106,9 +140,16 @@ internal sealed class OfflineTranslator : IDisposable
                 if (previous is not null && previous != initial) previous.Dispose();
                 previous = result;
                 initial ??= result;
-                token = step == 0 ? targetId : BestToken(result.First().GetTensorDataAsSpan<float>());
-                if (token == end) break;
-                if (_pieceIds.TryGetValue(token, out var piece)) output.Add(piece);
+                var logits = result.First().GetTensorDataAsSpan<float>();
+                var vocabularySize = logits.Length / batch;
+                for (var row = 0; row < batch; row++)
+                {
+                    if (step > 0 && tokens[row] == end) continue;
+                    var token = step == 0 ? targetId : BestToken(logits.Slice(row * vocabularySize, vocabularySize));
+                    tokens[row] = token;
+                    if (token != end && _pieceIds.TryGetValue(token, out var piece)) output[row].Add(piece);
+                }
+                if (tokens.All(token => token == end)) break;
             }
         }
         finally
@@ -117,8 +158,12 @@ internal sealed class OfflineTranslator : IDisposable
             initial?.Dispose();
         }
 
-        return _tokenizer.Decode(output).Trim();
+        return output.Select(pieces => _tokenizer.Decode(pieces).Trim()).ToArray();
     }
+
+    private int LanguageId(string code) => _nllb
+        ? _vocabulary[TranslationLanguages.NllbCode(code)]
+        : _vocabulary.Count + Array.IndexOf(TranslationLanguages.M2M100, NormalizeLanguage(code));
 
     private static int BestToken(ReadOnlySpan<float> scores)
     {

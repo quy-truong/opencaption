@@ -1,10 +1,16 @@
+<img src="assets/opencaption-logo.png" alt="OpenCaption logo" width="120">
+
 # OpenCaption
 
 OpenCaption turns audio playing on your computer into live captions and can translate speech for meetings and videos. It supports macOS and Windows and can save transcripts as text.
 
 ![Bilingual live captions and conversation history in OpenCaption on macOS](assets/screenshots/macos-live-captions.png)
 
+*Live Japanese and English captions with conversation history on macOS.*
+
 ![Glossary preview with preferred translations in OpenCaption on macOS](assets/screenshots/macos-glossary.png)
+
+*Glossary preview showing preferred translations for software release terms.*
 
 ## Build and install
 
@@ -12,13 +18,21 @@ Run the command for your operating system from the root of the project.
 
 ### macOS
 
-Install Xcode with the macOS 26 SDK, then run:
+Install Xcode with the macOS 26 SDK. To use Whisper, install the CLI with `brew install whisper.cpp`. Then run:
 
 ```sh
 ./scripts/install-macos.sh
 ```
 
-The script builds OpenCaption and installs it in Applications.
+The script installs the .NET 10 SDK locally if it is missing, then builds OpenCaption and installs it in Applications.
+
+#### Allow screen and system audio recording
+
+1. Open OpenCaption from **Applications**, select a playback source, and click **Start**.
+2. In **System Settings → Privacy & Security → Screen & System Audio Recording**, turn on **OpenCaption** in the **Screen & System Audio Recording** list. If OpenCaption is missing, click **+** and select **OpenCaption.app** from **Applications**.
+3. If macOS asks you to quit and reopen OpenCaption, do so before clicking **Start** again.
+
+After rebuilding, quit OpenCaption. In the same settings pane, select the old **OpenCaption** entry and click **−** below the list. Then open the newly built app from **Applications**, click **Start**, and grant the recording permission again.
 
 ### Windows
 
@@ -30,7 +44,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-window
 
 On Windows on ARM, replace `win-x64` with `win-arm64`. The script installs the .NET 10 SDK through WinGet if it is missing, then builds and opens OpenCaption and creates shortcuts on the Desktop and in the Start menu. If WinGet is unavailable, install the .NET 10 SDK manually. If Windows is missing the matching Visual C++ Redistributable, install it before using Whisper.
 
-On Windows, Whisper transcribes the audio and M2M100 translates the transcript locally. Select a **Target language** and press **Start** to download the M2M100 418M INT8 model on first use (about 466 MiB). Later sessions can translate offline. Select **Original only** to transcribe without downloading the translation model. The build includes the translation runtime and tokenizer.
+## Transcription and translation models
+
+| OS | Mode | Speech to text | Translation |
+| --- | --- | --- | --- |
+| macOS | Apple Native | Apple Speech | Apple Translation |
+| macOS | Apple Intelligence | Apple Speech | Apple Translation, then Apple Intelligence refines the translation and applies the glossary |
+| macOS and Windows | Whisper + M2M100 | Whisper multilingual Base | M2M100 418M INT8, with optional glossary terms |
+
+Windows defaults to Whisper + M2M100. macOS defaults to Apple Intelligence when available and to Whisper + M2M100 otherwise. The install scripts package ONNX Runtime and the tokenizer library. OpenCaption downloads the selected translation model the first time you translate, then reuses it offline. M2M100 downloads about 466 MiB. To transcribe without translation, choose the same source and target on macOS or **Original only** on Windows.
+
+To use preferred terms on Windows, open **Glossary**, save a Markdown table, and select **Use for translation** before pressing **Start**. Put the spoken term in the first column. Use a heading such as `Preferred English` or `Preferred Vietnamese` for each target language, or `Preferred translation` for a shared column. A `Meaning` column can hold notes. OpenCaption applies the saved terms when they match the Whisper transcript.
 
 ## License
 

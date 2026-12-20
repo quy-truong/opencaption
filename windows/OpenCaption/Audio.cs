@@ -8,13 +8,13 @@ namespace OpenCaption;
 internal static class Audio
 {
     private static readonly WaveFormat Output = new(16000, 16, 1);
-    private const int ChunkSeconds = 4;
+    private const int FramesPerSecond = 10;
 
     public static async IAsyncEnumerable<byte[]> Playback(
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         using var capture = new WasapiLoopbackCapture();
-        var chunks = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(3)
+        var chunks = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(180)
         {
             SingleReader = true,
             SingleWriter = true,
@@ -23,7 +23,7 @@ internal static class Audio
 
         using var buffer = new MemoryStream();
         var format = capture.WaveFormat;
-        var threshold = format.AverageBytesPerSecond * ChunkSeconds;
+        var threshold = format.AverageBytesPerSecond / FramesPerSecond / format.BlockAlign * format.BlockAlign;
         capture.DataAvailable += (_, data) =>
         {
             buffer.Write(data.Buffer, 0, data.BytesRecorded);
@@ -61,7 +61,7 @@ internal static class Audio
         using var converter = new MediaFoundationResampler(source, Output);
         while (!cancellationToken.IsCancellationRequested)
         {
-            var buffer = new byte[Output.AverageBytesPerSecond * ChunkSeconds];
+            var buffer = new byte[Output.AverageBytesPerSecond / FramesPerSecond];
             var count = converter.Read(buffer, 0, buffer.Length);
             if (count == 0) yield break;
             yield return count == buffer.Length ? buffer : buffer[..count];

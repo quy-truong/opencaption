@@ -10,6 +10,7 @@ final class CaptionSession: ObservableObject {
     nonisolated static let glossaryContextLimit = 3_000
     @Published private(set) var original = ""
     @Published private(set) var translated = ""
+    @Published private(set) var translatedOriginal = ""
     @Published private(set) var status = "Ready"
     @Published private(set) var active = false
     @Published private(set) var paused = false
@@ -26,11 +27,14 @@ final class CaptionSession: ObservableObject {
     private var whisperInput: AsyncStream<Data>.Continuation?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var translator: TranslationSession?
+    private var offlineTranslation: OfflineTranslation?
+    private var offlineLanguages: (source: String, target: String)?
+    private var offlineGlossary = ""
     @Published private(set) var history: [TranscriptEntry] = []
     @Published private var originalCaptionID: Int?
     @Published private var translatedCaptionID: Int?
     private var sessionStart = ContinuousClock.now
-    private var nextHistoryIndex = 0
+    private var pendingFinals: [Int] = []
     private var latest: String?
     private var worker: Task<Void, Never>?
     private var refinement: Task<Void, Never>?
@@ -56,15 +60,23 @@ final class CaptionSession: ObservableObject {
         case .unavailable(.modelNotReady):
             return "Open System Settings → Apple Intelligence & Siri and wait for the Apple Intelligence model to finish downloading. Then press Start again."
         case .unavailable(.deviceNotEligible):
-            return "Apple Intelligence is unavailable on this Mac. Select Apple Native or Whisper Local to continue."
+            return "Apple Intelligence is unavailable on this Mac. Select Apple Native or a Whisper mode to continue."
         @unknown default:
             return "Check System Settings → Apple Intelligence & Siri before trying again, or select another recognition option."
         }
     }
 
-    func discover(source: String, whisper: Bool) async {
+    func discover(source: String, whisper: Bool, nllb: Bool) async {
+        if whisper {
+            let catalog = TranslationLanguages.shared
+            languages = catalog.whisper.keys.sorted { Self.name($0) < Self.name($1) }
+            let sourceCode = catalog.sourceCode(source, nllb: nllb)
+            targets = Array(Set((nllb ? catalog.nllb : catalog.m2m100) + [sourceCode]))
+                .sorted { Self.name($0) < Self.name($1) }
+            return
+        }
         let native = await SpeechTranscriber.supportedLocales
-        let options = whisper ? Whisper.languages : native.map { $0.identifier.replacingOccurrences(of: "_", with: "-") }
+        let options = native.map { $0.identifier.replacingOccurrences(of: "_", with: "-") }
         languages = options.sorted { Self.name($0) < Self.name($1) }
         targets = []
         guard languages.contains(source) else { return }
@@ -85,8 +97,12 @@ final class CaptionSession: ObservableObject {
     }
 
     static func name(_ id: String) -> String {
-        let english = Locale(identifier: "en").localizedString(forIdentifier: id) ?? id
-        let native = Locale(identifier: id).localizedString(forIdentifier: id) ?? english
+        let catalog = TranslationLanguages.shared
+        let alias = catalog.aliases.first { $0.value == id }.flatMap { catalog.whisper[$0.key] }
+        let localeID = id.replacingOccurrences(of: "_", with: "-")
+        let english = catalog.whisper[id] ?? alias
+            ?? Locale(identifier: "en").localizedString(forIdentifier: localeID) ?? id
+        let native = Locale(identifier: localeID).localizedString(forIdentifier: localeID) ?? english
         return english == native ? english : "\(english) — \(native)"
     }
 
@@ -111,7 +127,7 @@ final class CaptionSession: ObservableObject {
         }
     }
 
-    func start(source: String, target: String, bundleID: String, intelligence: Bool, whisper: Bool, file: URL? = nil, glossary: String = "") async {
+    func start(source: String, target: String, bundleID: String, intelligence: Bool, whisper: Bool, nllb: Bool, file: URL? = nil, glossary: String = "") async {
         guard !active, !busy else { return }
         busy = true
         defer { busy = false }
@@ -123,10 +139,12 @@ final class CaptionSession: ObservableObject {
                     self?.downloadProgress = progress
                 }
                 downloadProgress = nil
+                try Task.checkCancellation()
                 guard let executable else { status = "Ready"; return }
-                try await startWhisper(executable, source: source, target: target, bundleID: bundleID, file: file)
+                try await startWhisper(executable, source: source, target: target, bundleID: bundleID, nllb: nllb, file: file, glossary: glossary)
             } catch {
-                await finish(after: error)
+                if Task.isCancelled { await finish() }
+                else { await finish(after: error) }
             }
             return
         }
@@ -185,15 +203,15 @@ final class CaptionSession: ObservableObject {
         recognition = Task { [weak self] in
             do {
                 for try await result in transcriber.results {
-                    guard let self, self.generation == id else { return }
+                    guard let self, self.generation == id, !Task.isCancelled else { return }
                     if !self.paused { self.accept(String(result.text.characters), final: result.isFinal, id: id) }
                 }
-                guard let self, self.generation == id else { return }
+                guard let self, self.generation == id, !Task.isCancelled else { return }
                 await self.worker?.value
                 if file != nil, self.generation == id { await self.refinement?.value }
                 if self.generation == id { await self.finish(message: "Finished") }
             } catch {
-                guard let self, self.generation == id else { return }
+                guard let self, self.generation == id, !Task.isCancelled else { return }
                 await self.finish(after: error)
             }
         }
@@ -225,12 +243,26 @@ final class CaptionSession: ObservableObject {
         }
     }
 
-    private func startWhisper(_ executable: URL, source: String, target: String, bundleID: String, file: URL?) async throws {
+    private func startWhisper(_ executable: URL, source: String, target: String, bundleID: String, nllb: Bool, file: URL?, glossary: String) async throws {
         resetTranscript()
         useIntelligence = false
-        translator = source == target ? nil : TranslationSession(
-            installedSource: Locale.Language(identifier: source), target: Locale.Language(identifier: target)
-        )
+        translator = nil
+        let catalog = TranslationLanguages.shared
+        let sourceCode = catalog.sourceCode(source, nllb: nllb)
+        if sourceCode != target {
+            guard (nllb ? catalog.nllb : catalog.m2m100).contains(sourceCode) else {
+                throw Whisper.Failure(message: "Translation unavailable for this source language. Select the same target to transcribe only.")
+            }
+            status = nllb ? "Preparing NLLB-200…" : "Preparing M2M100…"
+            let model = try OfflineTranslation(nllb: nllb)
+            offlineTranslation = model
+            offlineLanguages = (sourceCode, target)
+            offlineGlossary = glossary
+            try await model.prepare { [weak self] progress in
+                await self?.reportTranslationProgress(progress)
+            }
+        }
+        try Task.checkCancellation()
         let (buffers, input) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(180))
         whisperInput = input
         let id = UUID()
@@ -241,26 +273,56 @@ final class CaptionSession: ObservableObject {
         recognition = Task {
             do {
                 var accumulated = Data()
+                var quietBytes = 0
+                var lastPreview = 0
+                var checkedPause = false
                 for await buffer in buffers {
                     guard generation == id, !Task.isCancelled else { return }
-                    if paused { accumulated.removeAll(); continue }
+                    if paused {
+                        accumulated.removeAll()
+                        quietBytes = 0
+                        lastPreview = 0
+                        checkedPause = false
+                        continue
+                    }
+                    if Whisper.containsSpeech(buffer) {
+                        quietBytes = 0
+                        checkedPause = false
+                    } else {
+                        guard !accumulated.isEmpty else { continue }
+                        quietBytes += buffer.count
+                    }
                     accumulated.append(buffer)
-                    if accumulated.count >= 128_000 {
-                        let caption = try await Whisper.transcribe(accumulated, executable: executable, language: source)
-                        guard generation == id, !Task.isCancelled else { return }
-                        if !caption.isEmpty, !paused { accept(caption, final: true, id: id) }
+                    let forced = accumulated.count >= 384_000 || quietBytes >= 32_000
+                    let pauseCandidate = quietBytes >= 17_600 && !checkedPause
+                    guard forced || pauseCandidate || accumulated.count - lastPreview >= 64_000 else { continue }
+                    let caption = try await Whisper.transcribe(accumulated, executable: executable, language: source)
+                    guard generation == id, !Task.isCancelled else { return }
+                    lastPreview = accumulated.count
+                    checkedPause = checkedPause || pauseCandidate
+                    let ended = caption.last.map { "。！？!?.".contains($0) } ?? false
+                    if forced || (pauseCandidate && ended) {
+                        if !paused {
+                            for sentence in Whisper.sentences(caption) { accept(sentence, final: true, id: id) }
+                        }
                         accumulated.removeAll(keepingCapacity: true)
+                        quietBytes = 0
+                        lastPreview = 0
+                        checkedPause = false
+                    } else if !paused {
+                        accept(caption, final: false, id: id)
                     }
                 }
                 if !accumulated.isEmpty, generation == id, !Task.isCancelled, !paused {
                     let caption = try await Whisper.transcribe(accumulated, executable: executable, language: source)
                     guard generation == id, !Task.isCancelled else { return }
-                    if !caption.isEmpty { accept(caption, final: true, id: id) }
+                    for sentence in Whisper.sentences(caption) { accept(sentence, final: true, id: id) }
                 }
+                guard !Task.isCancelled else { return }
                 await worker?.value
                 if generation == id { await finish(message: "Finished") }
             } catch {
-                if generation == id { await finish(after: error) }
+                if generation == id, !Task.isCancelled { await finish(after: error) }
             }
         }
         if let file {
@@ -285,20 +347,41 @@ final class CaptionSession: ObservableObject {
     func pauseOrResume() {
         guard active else { return }
         paused.toggle()
-        latest = nil
         refinement?.cancel()
         status = paused ? "Paused" : "Listening"
+    }
+
+    func stop() async {
+        guard active, !busy else { return }
+        busy = true
+        if whisperInput == nil { recognition?.cancel() }
+        whisperInput?.finish()
+        input?.finish()
+        let currentCapture = capture
+        capture = nil
+        await currentCapture?.stop()
+        if whisperInput != nil { await recognition?.value }
+        guard active else { return }
+        status = pendingFinals.isEmpty && worker == nil ? "Stopping…" : "Finishing translations…"
+        latest = nil
+        await worker?.value
+        await finish()
     }
 
     func finish(message: String = "Ready") async {
         generation = UUID()
         warmedModel = nil
         glossaryPrefix = ""
+        offlineTranslation?.stop()
+        offlineTranslation = nil
+        offlineLanguages = nil
+        offlineGlossary = ""
         downloadProgress = nil
         active = false
         paused = false
         busy = true
         latest = nil
+        pendingFinals.removeAll()
         worker?.cancel()
         worker = nil
         refinement?.cancel()
@@ -322,10 +405,11 @@ final class CaptionSession: ObservableObject {
         history.removeAll()
         originalCaptionID = nil
         translatedCaptionID = nil
-        nextHistoryIndex = 0
+        pendingFinals.removeAll()
         sessionStart = .now
         original = ""
         translated = ""
+        translatedOriginal = ""
     }
 
     private func accept(_ transcript: String, final: Bool, id: UUID) {
@@ -336,11 +420,14 @@ final class CaptionSession: ObservableObject {
             history.append(TranscriptEntry(
                 id: captionID, elapsed: sessionStart.duration(to: .now), original: text
             ))
+            pendingFinals.append(captionID)
             latest = nil
         } else {
             latest = text
         }
-        if text != original || captionID != originalCaptionID { refinement?.cancel() }
+        if text != original || captionID != originalCaptionID {
+            refinement?.cancel()
+        }
         originalCaptionID = captionID
         original = text
         guard worker == nil else { return }
@@ -349,13 +436,18 @@ final class CaptionSession: ObservableObject {
                 let index: Int?
                 let captionID: Int
                 let text: String
-                if nextHistoryIndex < history.count {
-                    index = nextHistoryIndex
-                    captionID = nextHistoryIndex
-                    text = history[nextHistoryIndex].original
-                    nextHistoryIndex += 1
-                } else if let provisional = latest {
+                // Prioritize a new finalized live caption, then fill older history in order.
+                if let newest = pendingFinals.last, newest == originalCaptionID {
+                    index = pendingFinals.removeLast()
+                } else if !pendingFinals.isEmpty {
+                    index = pendingFinals.removeFirst()
+                } else {
                     index = nil
+                }
+                if let index {
+                    captionID = index
+                    text = history[index].original
+                } else if let provisional = latest {
                     captionID = history.count
                     text = provisional
                     latest = nil
@@ -363,30 +455,60 @@ final class CaptionSession: ObservableObject {
                     break
                 }
                 do {
-                    let output: String
-                    if let translator {
-                        output = try await translator.translate(text).targetText
+                    if let offlineTranslation, let languages = offlineLanguages {
+                        let older = Array(pendingFinals.prefix(2))
+                        pendingFinals.removeFirst(older.count)
+                        let texts = [text] + older.map { history[$0].original }
+                        let outputs: [String]
+                        do {
+                            outputs = try await offlineTranslation.translate(texts, source: languages.source, target: languages.target, glossary: offlineGlossary)
+                        } catch {
+                            guard generation == id, !Task.isCancelled else { return }
+                            if !older.isEmpty {
+                                pendingFinals.insert(contentsOf: older, at: 0)
+                                let single = try await offlineTranslation.translate([text], source: languages.source, target: languages.target, glossary: offlineGlossary)
+                                publishTranslation(single[0], text: text, index: index, captionID: captionID, id: id)
+                                continue
+                            }
+                            throw error
+                        }
+                        guard generation == id, !Task.isCancelled else { return }
+                        for (historyIndex, output) in zip(older, outputs.dropFirst()) {
+                            history[historyIndex].translation = output
+                        }
+                        publishTranslation(outputs[0], text: text, index: index, captionID: captionID, id: id)
                     } else {
-                        output = text
-                    }
-                    guard generation == id, !Task.isCancelled else { return }
-                    if let index { history[index].translation = output }
-                    if !paused, originalCaptionID == captionID, original == text {
-                        translatedCaptionID = captionID
-                        translated = output
-                        status = "Listening"
-                        refine(original: text, output: output, historyIndex: index, id: id)
+                        let output = try await translator?.translate(text).targetText ?? text
+                        publishTranslation(output, text: text, index: index, captionID: captionID, id: id)
                     }
                 } catch {
                     guard generation == id, !Task.isCancelled else { return }
-                    status = error.localizedDescription
+                    if !paused { status = error.localizedDescription }
                 }
             }
             if generation == id { worker = nil }
         }
     }
 
+    private func publishTranslation(_ output: String, text: String, index: Int?, captionID: Int, id: UUID) {
+        guard generation == id, !Task.isCancelled else { return }
+        if let index { history[index].translation = output }
+        guard !output.isEmpty, captionID >= (translatedCaptionID ?? -1) else { return }
+        translatedCaptionID = captionID
+        translatedOriginal = text
+        translated = output
+        if !paused, !busy {
+            status = "Listening"
+            if originalCaptionID == captionID, original == text {
+                refine(original: text, output: output, historyIndex: index, id: id)
+            }
+        }
+    }
+
+    private func reportTranslationProgress(_ message: String) { status = message }
+
     func updateGlossary(_ glossary: String) {
+        if offlineTranslation != nil { offlineGlossary = glossary }
         guard active, useIntelligence else { return }
         refinement?.cancel()
         prepareGlossary(glossary)

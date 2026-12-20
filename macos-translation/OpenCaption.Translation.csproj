@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>OpenCaption.Translation</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="../assets/translation-languages.json" Link="translation-languages.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.1" />
+    <Compile Include="../windows/OpenCaption/OfflineTranslator.cs" />
+    <Compile Include="../windows/OpenCaption/TranslationModel.cs" />
+    <Compile Include="../windows/OpenCaption/TranslationLanguages.cs" />
+    <Compile Include="../windows/OpenCaption/GlossaryMarkdown.cs" />
+  </ItemGroup>
+</Project>

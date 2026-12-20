@@ -9,3 +9,6 @@ xcuserdata/
 /windows/**/bin/
 /windows/**/obj/
 /windows/.vs/
+
+/macos-translation/bin/
+/macos-translation/obj/
