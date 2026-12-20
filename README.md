@@ -2,6 +2,10 @@
 
 OpenCaption turns audio playing on your computer into live captions and can translate speech for meetings and videos. It supports macOS and Windows and can save transcripts as text.
 
+![Bilingual live captions and conversation history in OpenCaption on macOS](assets/screenshots/macos-live-captions.png)
+
+![Glossary preview with preferred translations in OpenCaption on macOS](assets/screenshots/macos-glossary.png)
+
 ## Build and install
 
 Run the command for your operating system from the root of the project.
