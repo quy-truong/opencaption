@@ -9,7 +9,7 @@ struct OpenCaption: App {
         Window("OpenCaption", id: "caption") {
             CaptionView().preferredColorScheme(.dark)
         }
-        .defaultSize(width: 1040, height: 320)
+        .defaultSize(width: 1040, height: 620)
         .windowResizability(.contentMinSize)
     }
 }
@@ -39,7 +39,7 @@ struct CaptionView: View {
     @State private var settings = false
     @State private var importing = false
     @State private var window: NSWindow?
-    @State private var historyExpanded = false
+    @State private var historyExpanded = true
     @State private var followsHistoryEnd = true
     @State private var historyPosition = ScrollPosition(edge: .bottom)
     @State private var exportError: String?
