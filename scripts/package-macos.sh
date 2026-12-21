@@ -80,6 +80,10 @@ curl -fsSL --retry 3 https://huggingface.co/kein5/m2m100_418M-onnx-int8/resolve/
     -o "$translation/translation/LICENSE-M2M100"
 find "$translation" -type f -name '*.dylib' -exec codesign --force --sign "$signing_identity" '{}' \;
 codesign --force --sign "$signing_identity" "$translation/OpenCaption.Translation"
+recognition="$app/Contents/Resources/Recognition"
+"$dotnet" publish recognition/OpenCaption.Recognition.csproj -c Release -r "$translation_rid" --self-contained -o "$recognition"
+find "$recognition" -type f -name '*.dylib' -exec codesign --force --sign "$signing_identity" '{}' \;
+codesign --force --sign "$signing_identity" "$recognition/OpenCaption.Recognition"
 iconset="$staging/OpenCaption.iconset"
 mkdir "$iconset"
 for size in 16 32 128 256 512; do

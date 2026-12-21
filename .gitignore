@@ -12,3 +12,6 @@ xcuserdata/
 
 /macos-translation/bin/
 /macos-translation/obj/
+
+/recognition/bin/
+/recognition/obj/

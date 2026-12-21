@@ -51,6 +51,9 @@ On Windows on ARM, replace `win-x64` with `win-arm64`. The script installs the .
 | macOS | Apple Native | Apple Speech | Apple Translation |
 | macOS | Apple Intelligence | Apple Speech | Apple Translation, then Apple Intelligence refines the translation and applies the glossary |
 | macOS and Windows | Whisper + M2M100 | Whisper multilingual Base | M2M100 418M INT8, with optional glossary terms |
+| macOS and Windows | ReazonSpeech + M2M100 | ReazonSpeech k2-v2 INT8 (Japanese only) | M2M100 418M INT8, with optional glossary terms |
+
+ReazonSpeech downloads about 154 MB of recognition models on first use. The packaged sherpa-onnx helper keeps the Japanese recognizer loaded during a session.
 
 Windows defaults to Whisper + M2M100. macOS defaults to Apple Intelligence when available and to Whisper + M2M100 otherwise. The install scripts package ONNX Runtime and the tokenizer library. OpenCaption downloads the selected translation model the first time you translate, then reuses it offline. M2M100 downloads about 466 MiB. To transcribe without translation, choose the same source and target on macOS or **Original only** on Windows.
 

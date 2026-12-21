@@ -34,6 +34,26 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         .Select(item => new LanguageChoice(item.Value, item.Key))
         .OrderBy(item => item.Name).Prepend(new("Automatic", "auto")).ToArray();
 
+    private string _whisperLanguage = "ja";
+    private bool UseReazon => (RecognitionMode.SelectedItem as ComboBoxItem)?.Tag as string == "reazon";
+
+    private void UpdateRecognitionSource()
+    {
+        if (UseReazon)
+        {
+            if (RecognitionLanguageSelector.SelectedValue is string selected)
+                _whisperLanguage = selected;
+            RecognitionLanguageSelector.ItemsSource = Languages.Where(language => language.Code == "ja");
+            RecognitionLanguageSelector.SelectedValue = "ja";
+        }
+        else
+        {
+            RecognitionLanguageSelector.ItemsSource = Languages;
+            RecognitionLanguageSelector.SelectedValue = _whisperLanguage;
+        }
+        RecognitionLanguageSelector.IsEnabled = !UseReazon;
+    }
+
     private bool UseNllb => (RecognitionMode.SelectedItem as ComboBoxItem)?.Tag as string == "nllb";
 
     private void UpdateTargets(string? selected)
@@ -58,7 +78,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         HistoryList.ItemsSource = _history;
         RecognitionLanguageSelector.ItemsSource = Languages;
         RestorePreferences();
-        RecognitionMode.SelectionChanged += (_, args) => UpdateTargets(TargetLanguage);
+        RecognitionMode.SelectionChanged += (_, args) =>
+        {
+            UpdateRecognitionSource();
+            UpdateTargets(TargetLanguage);
+            SavePreferences();
+        };
         SourceInitialized += (_, _) => ApplyPin();
         Deactivated += (_, _) =>
         {
@@ -83,10 +108,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private async void Start(object sender, RoutedEventArgs args)
     {
         if (_session is not null) return;
+        var reazon = UseReazon;
         var nllb = UseNllb;
         var modelName = nllb ? "NLLB-200" : "M2M100";
-        var executable = Whisper.FindExecutable(_whisperPath);
-        if (executable is null)
+        var executable = reazon ? null : Whisper.FindExecutable(_whisperPath);
+        if (!reazon && executable is null)
         {
             MessageBox.Show(this, "Select whisper-cli.exe from the Windows whisper.cpp release using Whisper setup.",
                 $"Whisper + {modelName}", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -99,7 +125,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (picker.ShowDialog(this) != true) return;
             file = picker.FileName;
         }
-        if (!System.IO.File.Exists(Whisper.ModelPath) &&
+        if (!reazon && !System.IO.File.Exists(Whisper.ModelPath) &&
             MessageBox.Show(this, "Download the multilingual Whisper Base model (approximately 142 MiB)?",
                 $"Whisper + {modelName}", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
             return;
@@ -131,6 +157,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _paused = false;
         var token = session.Token;
         OfflineTranslator? translator = null;
+        ReazonRecognition? recognizer = null;
         var preparingTranslation = false;
         var translationProgress = new Progress<string>(message =>
         {
@@ -139,7 +166,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SetSessionControls(running: true, starting: true);
         try
         {
-            if (!System.IO.File.Exists(Whisper.ModelPath))
+            if (!reazon && !System.IO.File.Exists(Whisper.ModelPath))
             {
                 SetStatus("Downloading Whisper…");
                 await Whisper.DownloadModel(new Progress<string>(text =>
@@ -147,6 +174,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     if (_session == session && !session.IsCancellationRequested && !PauseButton.IsEnabled)
                         SetStatus(text);
                 }), token);
+            }
+            if (reazon)
+            {
+                SetStatus("Preparing ReazonSpeech…");
+                recognizer = new ReazonRecognition();
+                await recognizer.Prepare(new Progress<string>(message => SetStatus(message)), token);
             }
             if (translate && language != "auto")
                 translator = await PrepareTranslation(translationProgress, token);
@@ -179,7 +212,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     async Task RecognizeSegment(bool force, bool pauseCandidate)
                     {
                         if (audio.Length == 0) return;
-                        var (original, detected) = await Whisper.Recognize(executable, Audio.ToWave(audio.ToArray()), language, token);
+                        var pcm = audio.ToArray();
+                        var (original, detected) = recognizer is null
+                            ? await Whisper.Recognize(executable!, Audio.ToWave(pcm), language, token)
+                            : (await recognizer.Recognize(pcm, token), "ja");
                         if (revision != Volatile.Read(ref _captureRevision)) return;
                         var final = force || (pauseCandidate && original.Length > 0 && "。！？!?.".Contains(original[^1]));
                         lastPreview = audio.Length;
@@ -331,6 +367,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         finally
         {
+            recognizer?.Dispose();
             translator?.Dispose();
             _clock.Stop();
             _session = null;
@@ -556,13 +593,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         catch (JsonException) { }
-        RecognitionLanguageSelector.SelectedValue = Languages.Any(language => language.Code == preferences?.Language)
-            ? preferences!.Language : "ja";
+        _whisperLanguage = Languages.Any(language => language.Code == preferences?.Language)
+            ? preferences!.Language! : "ja";
+        RecognitionLanguageSelector.SelectedValue = _whisperLanguage;
         RecognitionLanguageSelector.SelectionChanged += (_, args) => BilingualChanged(this, args);
         _whisperPath = preferences?.WhisperPath;
         SourceMode.SelectedIndex = preferences?.FileSource == true ? 1 : 0;
         var target = preferences?.TargetLanguage ?? (preferences?.OriginalOnly == true ? "original" : "en");
-        RecognitionMode.SelectedIndex = 0;
+        RecognitionMode.SelectedIndex = preferences?.TranslationModel switch
+        {
+            "reazon" => 1,
+            "m2m100" => 0,
+            _ => preferences is null && System.IO.File.Exists(Path.Combine(AppContext.BaseDirectory,
+                "Recognition", "OpenCaption.Recognition.exe")) ? 1 : 0
+        };
+        UpdateRecognitionSource();
         UpdateTargets(target);
         Bilingual.IsChecked = preferences?.Bilingual ?? true;
         Pin.IsChecked = preferences?.Pinned ?? false;
@@ -573,8 +618,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             Directory.CreateDirectory(Whisper.DataDirectory);
-            var json = JsonSerializer.Serialize(new Preferences(_whisperPath, (string?)RecognitionLanguageSelector.SelectedValue,
-                SourceMode.SelectedIndex == 1, TargetLanguage == "original", Bilingual.IsChecked == true, Topmost, TargetLanguage, UseNllb ? "nllb" : "m2m100"));
+            var json = JsonSerializer.Serialize(new Preferences(_whisperPath, UseReazon ? _whisperLanguage : (string?)RecognitionLanguageSelector.SelectedValue,
+                SourceMode.SelectedIndex == 1, TargetLanguage == "original", Bilingual.IsChecked == true, Topmost, TargetLanguage, UseReazon ? "reazon" : UseNllb ? "nllb" : "m2m100"));
             System.IO.File.WriteAllText(PreferencesPath, json);
         }
         catch (IOException) { }
