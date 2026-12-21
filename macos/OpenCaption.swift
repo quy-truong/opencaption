@@ -46,9 +46,11 @@ struct CaptionView: View {
 
     private static let m2m100Preset = "Whisper + M2M100"
     private static let nllbPreset = "Whisper + NLLB-200"
+    private static let reazonPreset = "ReazonSpeech + M2M100"
+    private var usesReazon: Bool { recognition == Self.reazonPreset }
     private var usesNllb: Bool { recognition == Self.nllbPreset }
-    private var usesWhisper: Bool { usesNllb || recognition == Self.m2m100Preset || recognition == "Whisper Local" }
-    private var selectedSource: String { usesWhisper ? whisperSource : source }
+    private var usesWhisper: Bool { usesReazon || usesNllb || recognition == Self.m2m100Preset || recognition == "Whisper Local" }
+    private var selectedSource: String { usesReazon ? "ja" : usesWhisper ? whisperSource : source }
     private var selectedTarget: String { usesNllb ? nllbTarget : usesWhisper ? whisperTarget : target }
 
     private var applications: [NSRunningApplication] {
@@ -161,11 +163,13 @@ struct CaptionView: View {
                             Text("Apple Native").tag("Apple Native")
                             Text("Apple Intelligence").tag(Self.intelligencePreset)
                             Text(Self.m2m100Preset).tag(Self.m2m100Preset)
+                                Text(Self.reazonPreset).tag(Self.reazonPreset)
                         }.labelsHidden()
                     }
                     labeled("Language") {
                         HStack(spacing: 5) {
-                            languagePicker("Source", selection: usesWhisper ? $whisperSource : $source, options: session.languages)
+                            languagePicker("Source", selection: usesReazon ? .constant("ja") : usesWhisper ? $whisperSource : $source, options: usesReazon ? ["ja"] : session.languages)
+                                    .disabled(usesReazon)
                             Image(systemName: "arrow.right")
                             languagePicker("Target", selection: usesNllb ? $nllbTarget : usesWhisper ? $whisperTarget : $target, options: session.targets)
                         }
@@ -423,7 +427,7 @@ struct CaptionView: View {
 
     private func startSession() async {
         await session.start(source: selectedSource, target: selectedTarget, bundleID: audioSource,
-                            intelligence: recognition == Self.intelligencePreset, whisper: usesWhisper, nllb: usesNllb, file: file, glossary: glossaries.activeText)
+                            intelligence: recognition == Self.intelligencePreset, whisper: usesWhisper, nllb: usesNllb, reazon: usesReazon, file: file, glossary: glossaries.activeText)
     }
 }
 

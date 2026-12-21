@@ -127,21 +127,32 @@ final class CaptionSession: ObservableObject {
         }
     }
 
-    func start(source: String, target: String, bundleID: String, intelligence: Bool, whisper: Bool, nllb: Bool, file: URL? = nil, glossary: String = "") async {
+    func start(source: String, target: String, bundleID: String, intelligence: Bool, whisper: Bool, nllb: Bool, reazon: Bool = false, file: URL? = nil, glossary: String = "") async {
         guard !active, !busy else { return }
         busy = true
         defer { busy = false }
         clearPlaybackPermissionWarning()
         if whisper {
             do {
-                status = "Preparing Whisper…"
-                let executable = try await Whisper.prepare { [weak self] progress in
-                    self?.downloadProgress = progress
+                if reazon {
+                    status = "Preparing ReazonSpeech…"
+                    let recognizer = try OfflineTranslation(recognition: true)
+                    try await recognizer.prepare { [weak self] progress in await self?.reportTranslationProgress(progress) }
+                    try await startOfflineRecognition(source: "ja", target: target, bundleID: bundleID, nllb: false,
+                                                      file: file, glossary: glossary, recognize: recognizer.recognize)
+                } else {
+                    status = "Preparing Whisper…"
+                    let executable = try await Whisper.prepare { [weak self] progress in
+                        self?.downloadProgress = progress
+                    }
+                    downloadProgress = nil
+                    try Task.checkCancellation()
+                    guard let executable else { status = "Ready"; return }
+                    try await startOfflineRecognition(source: source, target: target, bundleID: bundleID, nllb: nllb,
+                                                      file: file, glossary: glossary) { pcm in
+                        try await Whisper.transcribe(pcm, executable: executable, language: source)
+                    }
                 }
-                downloadProgress = nil
-                try Task.checkCancellation()
-                guard let executable else { status = "Ready"; return }
-                try await startWhisper(executable, source: source, target: target, bundleID: bundleID, nllb: nllb, file: file, glossary: glossary)
             } catch {
                 if Task.isCancelled { await finish() }
                 else { await finish(after: error) }
@@ -243,7 +254,7 @@ final class CaptionSession: ObservableObject {
         }
     }
 
-    private func startWhisper(_ executable: URL, source: String, target: String, bundleID: String, nllb: Bool, file: URL?, glossary: String) async throws {
+    private func startOfflineRecognition(source: String, target: String, bundleID: String, nllb: Bool, file: URL?, glossary: String, recognize: @escaping (Data) async throws -> String) async throws {
         resetTranscript()
         useIntelligence = false
         translator = nil
@@ -296,7 +307,7 @@ final class CaptionSession: ObservableObject {
                     let forced = accumulated.count >= 384_000 || quietBytes >= 32_000
                     let pauseCandidate = quietBytes >= 17_600 && !checkedPause
                     guard forced || pauseCandidate || accumulated.count - lastPreview >= 64_000 else { continue }
-                    let caption = try await Whisper.transcribe(accumulated, executable: executable, language: source)
+                    let caption = try await recognize(accumulated)
                     guard generation == id, !Task.isCancelled else { return }
                     lastPreview = accumulated.count
                     checkedPause = checkedPause || pauseCandidate
@@ -314,7 +325,7 @@ final class CaptionSession: ObservableObject {
                     }
                 }
                 if !accumulated.isEmpty, generation == id, !Task.isCancelled, !paused {
-                    let caption = try await Whisper.transcribe(accumulated, executable: executable, language: source)
+                    let caption = try await recognize(accumulated)
                     guard generation == id, !Task.isCancelled else { return }
                     for sentence in Whisper.sentences(caption) { accept(sentence, final: true, id: id) }
                 }

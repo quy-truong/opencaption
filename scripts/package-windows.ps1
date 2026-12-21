@@ -93,6 +93,11 @@ try {
         }
     }
 
+    $recognitionProject = Join-Path $root 'recognition\OpenCaption.Recognition.csproj'
+    $recognitionOutput = Join-Path $stage 'Recognition'
+    & $dotnet.Source publish $recognitionProject -c Release -r $Runtime --self-contained true -o $recognitionOutput
+    if ($LASTEXITCODE -ne 0) { throw "ReazonSpeech helper publish failed with exit code $LASTEXITCODE." }
+
     $translation = Join-Path $stage 'translation'
     [void](New-Item -ItemType Directory -Path $translation)
     $tokenizerSource = 'https://huggingface.co/facebook/m2m100_418M/resolve/55c2e61bbf05dfb8d7abccdc3fae6fc8512fd636'

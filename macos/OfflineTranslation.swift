@@ -43,15 +43,17 @@ final class OfflineTranslation: @unchecked Sendable {
         let outputs: [String]?
     }
 
-    init(nllb: Bool) throws {
+    init(nllb: Bool = false, recognition: Bool = false) throws {
         let bundled = Bundle.main.resourceURL?
-            .appending(path: "Translation/OpenCaption.Translation")
-        let override = ProcessInfo.processInfo.environment["OPENCAPTION_TRANSLATION_HELPER"].map { URL(fileURLWithPath: $0) }
+            .appending(path: recognition ? "Recognition/OpenCaption.Recognition" : "Translation/OpenCaption.Translation")
+        let override = ProcessInfo.processInfo.environment[recognition ? "OPENCAPTION_RECOGNITION_HELPER" : "OPENCAPTION_TRANSLATION_HELPER"].map { URL(fileURLWithPath: $0) }
         guard let executable = override ?? bundled, FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw Whisper.Failure(message: "Offline translation helper is missing. Rebuild OpenCaption with scripts/package-macos.sh.")
+            throw Whisper.Failure(message: "Offline speech or translation helper is missing. Rebuild OpenCaption with scripts/package-macos.sh.")
         }
         process.executableURL = executable
-        process.arguments = [Whisper.model.deletingLastPathComponent().path, nllb ? "nllb" : "m2m100"]
+        var arguments = [Whisper.model.deletingLastPathComponent().path]
+        if !recognition { arguments.append(nllb ? "nllb" : "m2m100") }
+        process.arguments = arguments
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -81,6 +83,15 @@ final class OfflineTranslation: @unchecked Sendable {
                 throw Whisper.Failure(message: "Unexpected offline translation response.")
             }
             return zip(outputs, texts).map { $0.isEmpty ? $1 : $0 }
+        }
+    }
+
+    func recognize(_ pcm: Data) async throws -> String {
+        try await run {
+            try self.input.fileHandleForWriting.write(contentsOf: Data((pcm.base64EncodedString() + "\n").utf8))
+            let reply = try self.readReply()
+            guard reply.kind == "transcript" else { throw Whisper.Failure(message: "Unexpected recognition response.") }
+            return reply.text
         }
     }
 
