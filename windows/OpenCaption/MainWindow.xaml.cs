@@ -600,7 +600,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _whisperPath = preferences?.WhisperPath;
         SourceMode.SelectedIndex = preferences?.FileSource == true ? 1 : 0;
         var target = preferences?.TargetLanguage ?? (preferences?.OriginalOnly == true ? "original" : "en");
-        RecognitionMode.SelectedIndex = preferences?.TranslationModel == "reazon" ? 1 : 0;
+        RecognitionMode.SelectedIndex = preferences?.TranslationModel switch
+        {
+            "reazon" => 1,
+            "m2m100" => 0,
+            _ => preferences is null && System.IO.File.Exists(Path.Combine(AppContext.BaseDirectory,
+                "Recognition", "OpenCaption.Recognition.exe")) ? 1 : 0
+        };
         UpdateRecognitionSource();
         UpdateTargets(target);
         Bilingual.IsChecked = preferences?.Bilingual ?? true;

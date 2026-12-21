@@ -1,4 +1,5 @@
 import AppKit
+import Speech
 import SwiftUI
 import Translation
 import UniformTypeIdentifiers
@@ -203,12 +204,21 @@ struct CaptionView: View {
         })
         .onAppear {
             if recognition == "Whisper Local" || usesNllb { recognition = Self.m2m100Preset }
-            if recognition.isEmpty {
-                recognition = session.intelligenceAvailable ? Self.intelligencePreset : Self.m2m100Preset
-            }
         }
         .onChange(of: pinned) { _, on in window?.level = on ? .floating : .normal }
         .onChange(of: audioSource) { _, _ in session.clearPlaybackPermissionWarning() }
+        .task {
+            guard recognition.isEmpty else { return }
+            if session.intelligenceAvailable {
+                recognition = Self.intelligencePreset
+            } else if OfflineTranslation.recognitionHelperAvailable {
+                recognition = Self.reazonPreset
+            } else if await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: source)) != nil {
+                recognition = "Apple Native"
+            } else {
+                recognition = Self.m2m100Preset
+            }
+        }
         .task(id: [recognition, selectedSource]) { await session.discover(source: selectedSource, whisper: usesWhisper, nllb: usesNllb) }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) {
             if case let .success(url) = $0 { file = url }

@@ -43,6 +43,14 @@ final class OfflineTranslation: @unchecked Sendable {
         let outputs: [String]?
     }
 
+    static var recognitionHelperAvailable: Bool {
+        let bundled = Bundle.main.resourceURL?.appending(path: "Recognition/OpenCaption.Recognition")
+        let override = ProcessInfo.processInfo.environment["OPENCAPTION_RECOGNITION_HELPER"]
+            .map { URL(fileURLWithPath: $0) }
+        guard let executable = override ?? bundled else { return false }
+        return FileManager.default.isExecutableFile(atPath: executable.path)
+    }
+
     init(nllb: Bool = false, recognition: Bool = false) throws {
         let bundled = Bundle.main.resourceURL?
             .appending(path: recognition ? "Recognition/OpenCaption.Recognition" : "Translation/OpenCaption.Translation")
